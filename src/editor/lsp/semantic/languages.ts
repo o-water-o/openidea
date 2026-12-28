@@ -60,18 +60,17 @@ export interface LanguageSemantics {
    * `syntaxRanges` and `fallbackRanges` (without symbols), at least those of the nodes overlapping `windows`
    * (sorted line ranges), for a language whose ranges each depend only on their node, its line and the text up to
    * `rangesReach` before it: equal there to the whole-tree passes, so an edit recomputes the lines it touches
-   * instead of the whole file.
+   * instead of the whole file. `format` is `editor.docstringFormat`.
    */
   rangesIn?(
     tree: Tree,
     doc: Text,
     windows: ReadonlyArray<{ from: number; to: number }>,
     rainbow?: (name: string) => string,
+    format?: string,
   ): { syntax: SemanticRange[]; fallback: SemanticRange[] };
   /** With `rangesIn`: how far past an edit (in UTF-16 units) the edited text can change a range. */
   rangesReach?: number;
-  /** Above this document length, keep mapped marks while typing and rebuild whole-file scopes at idle. */
-  deferSyntaxAbove?: number;
   /** Extra classes for a server token, on top of the generic ones. */
   tokenClasses?(token: SemanticToken): void;
   /** Whether a server token counts as a local for rainbow colouring; default: the generic rule. */
@@ -82,6 +81,8 @@ export interface LanguageSemantics {
   constructAt?(state: EditorState, pos: number): ConstructDoc | null;
   /** Construct documentation by name (completion item detail). */
   constructDocumentation?(name: string): string | null;
+  /** Keywords that fit where a word starts at `from`, but that the language's servers don't list. */
+  missingKeywords?(state: EditorState, from: number): string[];
   /** Bulb intentions contributed on this language's documents. */
   intentions?(view: EditorView): ContributedIntention[];
   /** Local fixes of the problems at `from..to` on this language's documents (also listed by ⌥↵ at the caret). */

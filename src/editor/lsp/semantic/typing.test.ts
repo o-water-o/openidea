@@ -76,7 +76,7 @@ describe("semantic colours while typing", () => {
     }
   });
 
-  it("keeps mapped Python colours and scans a large file only once after typing settles", async () => {
+  it("updates Python colours in a large file without a whole-file symbol scan", async () => {
     const support = await loadSupport(findLanguageDescription("Python", "demo.py")!);
     vi.useFakeTimers();
     const source = "def f(x):\n    pri";
@@ -94,12 +94,13 @@ describe("semantic colours while typing", () => {
       scan.mockClear();
       view.dispatch({ changes: { from: source.length, insert: "n" } });
       await vi.advanceTimersByTimeAsync(200);
-      view.dispatch({ changes: { from: source.length + 1, insert: "t(x)" } });
-      await vi.advanceTimersByTimeAsync(200);
-      expect(scan).not.toHaveBeenCalled();
       expect(view.dom.querySelector(".cm-sem-parameter")?.textContent).toBe("x");
-      await vi.advanceTimersByTimeAsync(100);
-      expect(scan).toHaveBeenCalledTimes(1);
+      view.dispatch({ changes: { from: source.length + 1, insert: "t(x)" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(view.dom.querySelector(".cm-sem-python-builtin")?.textContent).toBe("print");
+      expect(view.dom.querySelectorAll(".cm-sem-parameter")).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(scan).not.toHaveBeenCalled();
       expect(view.dom.querySelector(".cm-sem-python-builtin")?.textContent).toBe("print");
       expect(view.dom.querySelectorAll(".cm-sem-parameter")).toHaveLength(2);
     } finally {
