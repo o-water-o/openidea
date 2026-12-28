@@ -105,6 +105,26 @@ pub enum FileInspection {
     Failed(String),
 }
 
+impl Target {
+    /// Finish only the selected report, using the inspected text for both checks and ranges.
+    async fn inspection_diagnostics(
+        &self,
+        path: &Path,
+        text: &Arc<DocText>,
+        mut items: Vec<lsp::Diagnostic>,
+        cancel: &CancellationToken,
+        deadline: tokio::time::Instant,
+    ) -> Vec<Diagnostic> {
+        let enc = self.enc();
+        if self.server.name == "ty" && self.caps().has("diagnosticProvider") {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            crate::ty::check_defaults(&self.server, enc, text, &mut items, cancel, left).await;
+        }
+        let conv = convert::Conv::new(enc, |_| Some(text.clone()));
+        items.into_iter().map(|d| convert::diagnostic(&conv, path, d, &self.server.name)).collect()
+    }
+}
+
 impl LspManager {
     /// Whether an installed language server that can run here is configured
     /// for `path` (by file name). Missing servers are not started, so a batch
@@ -217,16 +237,14 @@ impl LspManager {
         if targets.is_empty() {
             return Ok(None);
         }
+        let deadline = tokio::time::Instant::now() + opts.timeout;
         let per_server = targets.iter().map(|t| async {
             let raw = if t.caps().has("diagnosticProvider") {
-                self.pull_diagnostics(t, &snap.uri, &snap.text, cancel, opts.timeout).await
+                self.pull_diagnostics(t, &snap.uri, cancel, opts.timeout).await
             } else {
                 wait_for_publish(&t.server, &snap.path, since, opts, cancel).await
             };
-            raw.map(|items| {
-                let conv = self.conv(t.enc());
-                items.into_iter().map(|d| convert::diagnostic(&conv, &snap.path, d, &t.server.name)).collect::<Vec<_>>()
-            })
+            Ok(t.inspection_diagnostics(&snap.path, &snap.text, raw?, cancel, deadline).await)
         });
         let mut out = Vec::new();
         let mut error = None;
@@ -262,22 +280,19 @@ impl LspManager {
         let doc = Arc::new(DocText::new(text));
         let mut result = Outcome::<Vec<_>>::new();
         let opts = InspectOptions { timeout: Duration::from_secs(2), ..Default::default() };
+        let deadline = tokio::time::Instant::now() + opts.timeout;
         let reports = targets.iter().map(|t| async {
             let mut opened = scope::TransientFiles::empty(self, t);
             let raw = if t.caps().has("diagnosticProvider") {
                 opened.hold(&snapshot, language, text);
-                self.pull_diagnostics(t, &opened.files[0].1, &doc, cancel, opts.timeout).await
+                self.pull_diagnostics(t, &opened.files[0].1, cancel, opts.timeout).await
             } else {
                 let receiver = opened.hold_for_diagnostics(&snapshot, language, text);
                 wait_for_snapshot_publish(receiver, opts, cancel).await
             };
-            raw.map(|items| {
-                let conv = convert::Conv::new(t.enc(), |_| Some(doc.clone()));
-                let mut items =
-                    items.into_iter().map(|d| convert::diagnostic(&conv, path, d, &t.server.name)).collect::<Vec<_>>();
-                items.retain(|d| !snapshot_file_name_artifact(path, language, &doc, d));
-                items
-            })
+            let mut items = t.inspection_diagnostics(path, &doc, raw?, cancel, deadline).await;
+            items.retain(|d| !snapshot_file_name_artifact(path, language, &doc, d));
+            Ok(items)
         });
         for report in futures::future::join_all(reports).await {
             match report {
@@ -337,7 +352,7 @@ impl LspManager {
                 // A pull asks for this text; a push server is waited on to publish for it.
                 let raw = if pull {
                     server.wait_idle(left(), cancel).await;
-                    self.pull_diagnostics(&t, &snap.uri, &snap.text, cancel, left()).await
+                    self.pull_diagnostics(&t, &snap.uri, cancel, left()).await
                 } else {
                     let opts = InspectOptions { concurrency: 1, timeout: left(), settle: CHECK_SETTLE };
                     wait_for_publish(server, &snap.path, since, opts, cancel).await
@@ -359,11 +374,7 @@ impl LspManager {
                     let fresh =
                         pull || changed.is_none_or(|c| server.last_published(&snap.path).is_some_and(|p| p >= c));
                     report.incomplete = !fresh || server.is_busy();
-                    let conv = self.conv(t.enc());
-                    let items = items
-                        .into_iter()
-                        .map(|d| convert::diagnostic(&conv, &snap.path, d, &t.server.name))
-                        .collect::<Vec<_>>();
+                    let items = t.inspection_diagnostics(&snap.path, &snap.text, items, cancel, deadline).await;
                     Some((report, items))
                 }
                 Err(e) => {
@@ -418,7 +429,6 @@ impl LspManager {
         &self,
         t: &Target,
         uri: &lsp::Uri,
-        text: &Arc<DocText>,
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> IdeResult<Vec<lsp::Diagnostic>> {
@@ -446,13 +456,9 @@ impl LspManager {
             }
         };
         let items = report.get("items").cloned().unwrap_or(Value::Array(Vec::new()));
-        let mut diagnostics = serde_json::from_value(items).map_err(|e| {
+        serde_json::from_value(items).map_err(|e| {
             IdeError::new(ErrorKind::Protocol, format!("{}: bad textDocument/diagnostic report: {e}", t.server.name))
-        })?;
-        if t.server.name == "ty" {
-            crate::ty::check_defaults(&t.server, &t.run, text, &mut diagnostics, cancel, left()).await;
-        }
-        Ok(diagnostics)
+        })
     }
 }
 

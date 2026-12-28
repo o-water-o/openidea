@@ -2398,6 +2398,43 @@ async fn ty_only_supplements_missing_defaults_without_extra_server_requests() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ty_checks_and_converts_ranges_against_the_inspected_text() {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
+    caps["positionEncoding"] = json!("utf-8");
+    let h = harness_for("python", "py", &[("ty", caps.clone()), ("other", caps)], &[]);
+    std::fs::write(h.root.join("ty.toml"), "[environment]\npython-version = '3.12'").unwrap();
+    for name in ["ty", "other"] {
+        *h.launcher.state(name).responder.lock() = Some(pull_responder());
+    }
+    let (doc, path) = h.open("example.py", "class 类[**P = [int]]: pass\n");
+    eventually(|| shown(&h, &path, "ty").is_some()).await;
+    let gate = Arc::new(Gate::default());
+    let held = gate.clone();
+    *h.launcher.state("ty").responder.lock() = Some(Arc::new(move |_, method, _| {
+        (method == "textDocument/diagnostic").then(|| {
+            held.hold();
+            json!({ "kind": "full", "items": [] })
+        })
+    }));
+    // Same UTF-8 length, two more UTF-16 columns in the new document.
+    let edit = async {
+        eventually(|| gate.entered()).await;
+        h.mgr.did_change(doc, 2, &[change(rng(0, 6, 0, 7), "ABC")], &|| unreachable!());
+        gate.open();
+    };
+    let cancel = CancellationToken::new();
+    let (inspected, ()) = tokio::join!(h.mgr.document_diagnostics(doc, None, Default::default(), &cancel), edit);
+    let checked = h.mgr.check_document(doc, None, Duration::from_secs(5), &cancel).await.unwrap();
+    for (items, col) in [(inspected.unwrap().unwrap(), 12), (checked.diagnostics, 14)] {
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].server.as_deref(), Some("ty"));
+        assert_eq!(items[0].code.as_deref(), Some("invalid-syntax"));
+        assert_eq!(items[0].range.start, Pos::new(0, col));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn pulled_diagnostics_follow_edits_and_join_pushed_ones() {
     let mut pull_caps = incremental_caps();
     pull_caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });

@@ -1,6 +1,6 @@
 //! ty 1.5 checks PEP 696 defaults on TypeVar but skips TypeVarTuple and ParamSpec.
-//! Keep the workaround in the same cancellable pull as the native version diagnostics.
-use crate::{DocText, Running, Server, convert};
+//! Supplement the selected report using the text and encoding it describes.
+use crate::{DocText, Encoding, Server, convert};
 use ide_core::CancellationToken;
 use lsp_types as lsp;
 use serde_json::Value;
@@ -61,7 +61,7 @@ fn targets_312(root: &Path, settings: &Value) -> bool {
 
 pub(crate) async fn check_defaults(
     server: &Server,
-    run: &Running,
+    enc: Encoding,
     text: &Arc<DocText>,
     items: &mut Vec<lsp::Diagnostic>,
     cancel: &CancellationToken,
@@ -90,7 +90,6 @@ pub(crate) async fn check_defaults(
     if cancel.is_cancelled() {
         return;
     }
-    let enc = run.caps.read().encoding;
     let code = lsp::NumberOrString::String("invalid-syntax".to_owned());
     for error in errors {
         let range = convert::lsp_range(text, enc, error.range);

@@ -245,6 +245,7 @@ impl LspManager {
                     return;
                 }
             };
+            let enc = t.run.caps.read().encoding;
             let result_id = report.get("resultId").and_then(Value::as_str).map(str::to_owned);
             let items = match report.get("kind").and_then(Value::as_str) {
                 Some("unchanged") => None,
@@ -256,7 +257,7 @@ impl LspManager {
                     self.drop_blade_markup_checks(&t.server.name, &t.path, &mut items);
                     if t.server.name == "ty" {
                         let Some(text) = self.docs.lock().get(&t.doc).map(|d| d.text.clone()) else { return };
-                        crate::ty::check_defaults(&t.server, &t.run, &text, &mut items, &cancel, timeout).await;
+                        crate::ty::check_defaults(&t.server, enc, &text, &mut items, &cancel, timeout).await;
                     }
                     Some(items)
                 }
@@ -269,7 +270,6 @@ impl LspManager {
                 return;
             }
             let shown = t.server.set_pulled(t.path.clone(), result_id, items);
-            let enc = t.run.caps.read().encoding;
             self.emit_diagnostics(&t.server, t.path, shown, enc);
             return;
         }
