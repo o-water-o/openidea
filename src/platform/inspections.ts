@@ -250,7 +250,7 @@ export const JAVA_SERIAL_VERSION_INSPECTION = "java:missing-serial-version";
 export const SPELLING_PRODUCER = "spelling";
 export const SPELLING_INSPECTION = "builtin:spelling";
 
-/** Syntax errors of the built-in parser, for files no language server checks. */
+/** Syntax errors of the built-in parser. */
 export const SYNTAX_ERRORS_PRODUCER = "syntax";
 
 export const DEPENDENCY_PRODUCER = "dependency-versions";
@@ -382,7 +382,7 @@ export const BUILTIN_INSPECTIONS: readonly BuiltinInspection[] = [
     name: "Syntax errors",
     group: "General",
     description:
-      "Reports code the built-in parser cannot read, in files no language server checks (none is configured for the language, or it is not installed, stopped or crashed). A running language server reports syntax errors itself.",
+      "Checks Python syntax locally. For other languages the built-in parser checks files when no language server is running.",
     defaultLevel: "error",
   },
   {

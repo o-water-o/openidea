@@ -1142,9 +1142,6 @@ pub(crate) fn native_tsdk_in(
     }
 }
 
-const PYTHON_SERVERS: [&str; 8] =
-    ["basedpyright", "pyright", "ty", "pyrefly", "pylsp", "jedi-language-server", "ruff", "djlsp"];
-
 pub fn merge(base: &mut Value, layer: Value) {
     match (base, layer) {
         (Value::Object(base), Value::Object(layer)) => {
@@ -1297,37 +1294,49 @@ pub(crate) fn merge_init_options(cfg: &mut LanguageServerConfig, layer: Value) {
     }
 }
 
-/// The settings section a Python type checker reads its analysis settings from:
-/// basedpyright uses its own section, Pyright the `python` one. `None` for servers
-/// that have no `analysis.extraPaths` (ty, pyrefly, Ruff, pylsp, …).
-fn python_analysis_section(name: &str) -> Option<&'static str> {
-    match name {
-        "basedpyright" => Some("basedpyright"),
-        "pyright" => Some("python"),
-        _ => None,
-    }
+/// ty reads its environment from the same section we return for workspace/configuration.
+/// Keep explicit server options, including the wrapped forms accepted by the editor.
+fn ty_environment(options: &mut Value) -> &mut Value {
+    let settings = if options.pointer("/settings/ty").is_some() {
+        &mut options["settings"]["ty"]
+    } else if options.get("ty").is_some() {
+        &mut options["ty"]
+    } else {
+        options
+    };
+    object_entry(object_entry(settings, "configuration"), "environment")
 }
 
-/// Adds attached dependency roots to basedpyright/Pyright's `analysis.extraPaths`, so
-/// imports into projects configured in Project Structure › Dependencies resolve in the
-/// editor too — not just in the IDE's own index/navigation.
-///
-/// Existing paths (from the user's `pyrightconfig.json` / `[tool.basedpyright]`, or a
-/// container run target) are kept first and de-duplicated: `merge` replaces arrays
-/// wholesale, so it cannot be used here. Paths are IPC-style (`/`-separated) to match
-/// the container snapshot's `extraPaths`.
+pub(crate) fn configure_ty_interpreter(cfg: &mut LanguageServerConfig, python: &Path) {
+    // A workspace hint lets ty.toml and uv select their own environment. Sending it
+    // in both initializationOptions and workspace/configuration breaks older ty.
+    let (Some(dir), Ok(uri)) = (python.parent(), url::Url::from_file_path(python)) else { return };
+    let prefix = environment_of(python).unwrap_or_else(|| dir.to_path_buf());
+    let Some(settings) = cfg.settings.get_or_insert_with(|| json!({})).as_object_mut() else { return };
+    settings.entry("pythonExtension").or_insert_with(|| json!({
+        "activeEnvironment": { "executable": { "uri": uri.as_str(), "sysPrefix": ide_core::ipc_path::to_ipc(&prefix) } }
+    }));
+}
+
+/// Include attached projects and interpreter paths, preserving configured search order.
 pub fn configure_python_extra_paths(cfg: &mut LanguageServerConfig, roots: &[PathBuf]) {
-    let Some(section) = python_analysis_section(&cfg.name) else { return };
     if roots.is_empty() {
         return;
     }
     let mut current =
         cfg.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok()).unwrap_or_else(|| json!({}));
-    let mut node = &mut current;
-    for key in ["settings", section, "analysis"] {
-        node = object_entry(node, key);
-    }
-    let analysis = node.as_object_mut().expect("made an object above").entry("extraPaths").or_insert_with(|| json!([]));
+    let analysis = match cfg.name.as_str() {
+        "ty" => &mut ty_environment(&mut current)["extra-paths"],
+        "basedpyright" | "pyright" => {
+            let section = if cfg.name == "basedpyright" { "basedpyright" } else { "python" };
+            let mut node = &mut current;
+            for key in ["settings", section, "analysis"] {
+                node = object_entry(node, key);
+            }
+            &mut node["extraPaths"]
+        }
+        _ => return,
+    };
     let mut paths: Vec<String> = analysis
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
@@ -1581,11 +1590,12 @@ pub fn configure_server_with_trust(
     let name = cfg.name.clone();
     let name = name.as_str();
 
-    if PYTHON_SERVERS.contains(&name) {
+    if ide_language::PYTHON_SERVERS.contains(&name) {
         let python = python_server_interpreter(root, server_root, s);
         if let Some(python) = python {
             let p = python.to_string_lossy().into_owned();
             match name {
+                "ty" => configure_ty_interpreter(cfg, &python),
                 "basedpyright" | "pyright" => merge_init_options(cfg, json!({ "python": { "pythonPath": p } })),
                 "pylsp" => merge_init_options(cfg, json!({ "pylsp": { "plugins": { "jedi": { "environment": p } } } })),
                 "jedi-language-server" => merge_init_options(cfg, json!({ "workspace": { "environmentPath": p } })),
@@ -1600,7 +1610,15 @@ pub fn configure_server_with_trust(
             }
             if let Some(venv) = venv_of(&python) {
                 cfg.env.insert("VIRTUAL_ENV".into(), venv.to_string_lossy().into_owned());
-                path_dirs.push(venv.join(bin_dir()));
+                let bin = venv.join(bin_dir());
+                // Only the default launch prefers a shared server. A user's command or PATH wins.
+                let overridden = s.language_servers.get(name).is_some_and(|ls| {
+                    !ls.command.trim().is_empty() || ide_core::tool_path::path_override(&ls.env).is_some()
+                });
+                if !overridden {
+                    cfg.command_fallback_dir = Some(bin.clone());
+                }
+                path_dirs.push(bin);
             }
         }
     }
@@ -2192,6 +2210,7 @@ fn custom_server(name: &str, ls: &LanguageServerSettings) -> LanguageServerConfi
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
+        command_fallback_dir: None,
         launch_error: None,
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
@@ -2226,6 +2245,10 @@ pub fn server_launch_overrides(cfg: &mut LanguageServerConfig, s: &Settings) {
 /// settings from Settings › Language Servers; applied last so they win over derived values.
 pub fn server_protocol_overrides(cfg: &mut LanguageServerConfig, s: &Settings) {
     let Some(ls) = s.language_servers.get(&cfg.name) else { return };
+    #[cfg(windows)]
+    if ide_core::tool_path::path_override(&ls.env).is_some() {
+        cfg.env.retain(|key, _| !ide_core::tool_path::is_path_var(key));
+    }
     cfg.env.extend(ls.env.iter().map(|(k, v)| (k.clone(), v.clone())));
     if let Some(features) = &ls.features {
         cfg.features = features.clone();

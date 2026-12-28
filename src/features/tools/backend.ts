@@ -26,8 +26,6 @@ export interface ToolsBackend {
   /** Installs the updates downloaded ahead, once per start of the IDE; resolves with those installed. */
   installDownloadedUpdates(request: RequestId, onEvent: (e: InstallEvent) => void): Promise<ToolUpdate[]>;
   cancel(request: RequestId): void;
-  /** Restarts the language servers named `name` in every open project (after an install). */
-  restartServers(name: string): Promise<void>;
   /** File chooser for an executable; null when cancelled. */
   chooseExecutable(title: string, defaultPath?: string): Promise<string | null>;
   /** Languages a server defined in settings can serve. */
@@ -54,10 +52,6 @@ export const tauriToolsBackend: ToolsBackend = {
     return call(commands.toolsInstallDownloadedUpdates(request, channel));
   },
   cancel: (request) => void commands.cancelRequest(request).catch(() => {}),
-  // Every open project: Settings belongs to one project window, but all of them run the tool.
-  restartServers: async (name) => {
-    await call(commands.lspRestartNamed(name));
-  },
   chooseExecutable: (title, defaultPath) => choosePath({ directory: false, title, defaultPath }),
   languages: async () =>
     (await commands.languages())
@@ -89,6 +83,7 @@ function tool(partial: Partial<ToolInfo> & Pick<ToolInfo, "name" | "languages">)
 }
 
 export function sampleTools(): ToolInfo[] {
+  const python = ["ty", "basedpyright", "pyright", "pyrefly"];
   return [
     tool({
       name: "rust-analyzer",
@@ -107,7 +102,7 @@ export function sampleTools(): ToolInfo[] {
       version: "4.3.3",
       path: "/opt/homebrew/bin/typescript-language-server",
     }),
-    ...["basedpyright", "pyright", "ty", "pyrefly"].map((name) =>
+    ...python.map((name) =>
       tool({
         name,
         displayName:
@@ -119,8 +114,8 @@ export function sampleTools(): ToolInfo[] {
                 ? "Pyrefly (Python)"
                 : name,
         languages: ["Python"],
-        installMethod: "uv (virtualenv)",
-        alternatives: ["basedpyright", "pyright", "ty", "pyrefly"],
+        installMethod: name === "basedpyright" ? "uv (virtualenv)" : name === "pyright" ? "npm" : "GitHub release",
+        alternatives: python,
       }),
     ),
     tool({ name: "gopls", languages: ["Go"], installMethod: "go install" }),
@@ -214,6 +209,7 @@ export class MemoryToolsBackend implements ToolsBackend {
       await this.wait();
       if (this.cancelled.delete(request)) throw new IpcError({ kind: "cancelled", message: "cancelled" });
       onEvent({ type: "line", text: `${u.name} ${u.latest} installed` });
+      this.restarted.push(u.name);
       this.tools = this.tools.map((t) => (t.name === u.name ? { ...t, version: u.latest } : t));
     }
     this.available = this.available.filter((a) => !installed.some((u) => u.name === a.name));
@@ -250,6 +246,7 @@ export class MemoryToolsBackend implements ToolsBackend {
       throw new IpcError({ kind: "io", message: `installer for ${name} failed` });
     }
     onEvent({ type: "line", text: `${t.displayName} 1.0.0 installed` });
+    this.restarted.push(name);
     return this.replace({
       ...t,
       status: "installed",
@@ -267,10 +264,6 @@ export class MemoryToolsBackend implements ToolsBackend {
 
   cancel(request: RequestId) {
     this.cancelled.add(request);
-  }
-
-  async restartServers(name: string) {
-    this.restarted.push(name);
   }
 
   /** What `chooseExecutable` answers. */

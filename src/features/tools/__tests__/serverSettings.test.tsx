@@ -151,7 +151,7 @@ describe("Language Servers page settings", () => {
     const group = await pythonPicker(user);
     expect(group.getByRole("radio", { name: "Automatic" })).toBeChecked();
     // The language is in the label already, so names drop a "(Python)" suffix.
-    expect(group.getByText("First available: basedpyright → Pyright → ty → Pyrefly")).toBeInTheDocument();
+    expect(group.getByText("First available: ty → basedpyright → Pyright → Pyrefly")).toBeInTheDocument();
     const go = await open(user, "Go");
     expect(go.getByRole("checkbox", { name: "Use gopls" })).toBeInTheDocument();
     expect(go.queryByRole("radiogroup")).toBeNull();
@@ -202,10 +202,27 @@ describe("Language Servers page settings", () => {
       "true",
     );
     await user.click(group.getByRole("radio", { name: "Automatic" }));
-    for (const name of ["basedpyright", "pyright", "ty", "pyrefly"]) {
+    for (const name of ["ty", "basedpyright", "pyright", "pyrefly"]) {
       expect(stagedFor(`languageServers.${name}.enabled`)).toBeNull();
       expect(useTestForm.getState().values).not.toHaveProperty(`languageServers.${name}.enabled`);
     }
+  });
+
+  it("keeps an existing basedpyright choice when ty is installed and follows the staged choice for setup", async () => {
+    const user = userEvent.setup();
+    resetTestForm({
+      languageServers: { ty: { enabled: false }, pyright: { enabled: false }, pyrefly: { enabled: false } },
+    });
+    backend.tools = backend.tools.map((t) => (t.name === "ty" ? { ...t, status: "onPath" } : t));
+    renderPage();
+    const group = await pythonPicker(user);
+    expect(group.getByRole("radio", { name: /^Use only basedpyright/ })).toBeChecked();
+    expect(useTestForm.getState().staged).toEqual([]);
+    const tools = within(screen.getByLabelText("Python tools"));
+    expect(tools.getByRole("note")).toHaveTextContent("Not installed:basedpyright");
+    await user.click(group.getByRole("radio", { name: "Automatic" }));
+    expect(tools.queryByRole("note")).toBeNull();
+    expect(group.getByText("In use").closest("[data-tool]")).toHaveAttribute("data-tool", "ty");
   });
 
   it("describes a missing choice to keyboard users and reveals the localized install hint", async () => {
@@ -258,7 +275,7 @@ describe("Language Servers page settings", () => {
     expect(stagedFor("languageServers.pyrefly.enabled")).toBe(false);
     expect(group.getByRole("radio", { name: /^Use only Pyright/ })).toBeChecked();
     await user.click(group.getByRole("radio", { name: "Automatic" }));
-    for (const name of ["basedpyright", "pyright", "ty", "pyrefly"]) {
+    for (const name of ["ty", "basedpyright", "pyright", "pyrefly"]) {
       expect(stagedFor(`languageServers.${name}.enabled`)).toBe(true);
     }
   });

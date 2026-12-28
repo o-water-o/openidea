@@ -20,6 +20,7 @@ describe("missingModule", () => {
         "Stubs for `requests` are bundled with Pyrefly but the source files for the package are not found.",
       ),
     ).toBe("requests");
+    expect(missingModule("import-not-found", "requests", "Cannot resolve imported module `requests`")).toBe("requests");
     expect(missingModule("unresolved-import", "numpy", "Cannot resolve imported module `numpy`")).toBe("numpy");
     expect(missingModule("missing-import", "cv2", "Cannot find module `cv2`")).toBe("cv2");
   });

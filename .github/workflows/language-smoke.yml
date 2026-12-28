@@ -287,7 +287,7 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.12" }
       - if: contains(matrix.group.languages, 'python')
-        run: pip install "basedpyright==$BASEDPYRIGHT" "ruff==$RUFF"
+        run: pip install "basedpyright==$BASEDPYRIGHT" "ty==$TY" "ruff==$RUFF"
 
       - if: contains(matrix.group.languages, 'go')
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -361,6 +361,7 @@ jobs:
               ../../smoke-bin/project_smoke --ignored --exact gradle_sync android_gradle_sync || status=1
             fi
             if [ "$lang" = python ]; then
+              ../../smoke-bin/language_smoke --ignored --exact python_basedpyright || status=1
               ../../smoke-bin/project_smoke --ignored --exact python_venv || status=1
             fi
             echo "::endgroup::"

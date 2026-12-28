@@ -12,7 +12,7 @@ import { call, commands, isTauri, nextRequestId, type CodeAction } from "@/platf
 import { tx } from "@/platform/i18n";
 import { docOf } from "../../lsp";
 import type { EditorDiagnostic } from "../../diagnostics";
-import { UNDEFINED_NAME } from "./createFromUsage";
+import { PYTHON_UNDEFINED_NAME } from "@/platform/pythonDiagnostics";
 import { importChanges } from "./imports";
 
 const IDENTIFIER = /^[\p{L}_][\p{L}\p{N}_]*$/u;
@@ -23,7 +23,7 @@ export function undefinedNameAt(state: EditorState, pos: number): string | null 
   let name: string | null = null;
   forEachDiagnostic(state, (d, from, to) => {
     const code = (d as EditorDiagnostic).problem?.code;
-    if (name || code == null || !UNDEFINED_NAME.has(code) || pos < from || pos > to) return;
+    if (name || code == null || !PYTHON_UNDEFINED_NAME.has(code) || pos < from || pos > to) return;
     const text = state.doc.sliceString(from, to);
     if (IDENTIFIER.test(text)) name = text;
   });

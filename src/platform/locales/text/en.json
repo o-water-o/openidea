@@ -1,4 +1,11 @@
 {
+  "Checks Python syntax locally. For other languages the built-in parser checks files when no language server is running.": "Checks Python syntax locally. For other languages the built-in parser checks files when no language server is running.",
+  "'break' outside loop": "'break' outside loop",
+  "'continue' outside loop": "'continue' outside loop",
+  "'return' outside function": "'return' outside function",
+  "Default 'except' must be last": "Default 'except' must be last",
+  "Duplicate type parameter": "Duplicate type parameter",
+  "Non-default type parameter follows default type parameter": "Non-default type parameter follows default type parameter",
   "1 comment": "1 comment",
   "Discard all {count} queued comments?": "Discard all {count} queued comments?",
   "Discard Comments": "Discard Comments",

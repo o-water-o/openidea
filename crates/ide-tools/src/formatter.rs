@@ -119,12 +119,6 @@ fn npm_package(tool: &str) -> &str {
 }
 
 impl Tools {
-    /// The IDE's own installation of `tool` outside `node_modules` (Ruff's private virtualenv).
-    fn managed_executable(&self, tool: &str) -> Option<PathBuf> {
-        let spec = crate::registry::find(tool)?;
-        self.exe_in(&crate::managed_bin_dir(&self.root, spec, self.platform)?, spec.commands[0])
-    }
-
     /// Explicit executable/script (for Ruff, also the project environment's copy), then the nearest
     /// project package, then managed tools and PATH.
     pub fn formatter_command(&self, tool: &str, file: &Path, custom: Option<&Path>) -> IdeResult<Command> {
@@ -145,7 +139,7 @@ impl Tools {
             (package_bin(manifest.parent().unwrap(), tool)?, true)
         } else if self.root.join(&manifest).is_file() {
             (package_bin(&self.root.join(&package), tool)?, true)
-        } else if let Some(path) = self.managed_executable(tool) {
+        } else if let Some(path) = crate::registry::find(tool).and_then(|spec| self.managed_executable(spec)) {
             (path, false)
         } else {
             (self.which(tool).ok_or_else(|| IdeError::missing_tool(tool))?, false)

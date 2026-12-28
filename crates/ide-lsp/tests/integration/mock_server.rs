@@ -300,6 +300,7 @@ fn server_cfg(name: &str) -> LanguageServerConfig {
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
+        command_fallback_dir: None,
         launch_error: None,
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
@@ -2366,6 +2367,34 @@ fn pull_responder() -> Responder {
             .collect();
         Some(json!({ "kind": "full", "resultId": id, "items": items }))
     })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ty_only_supplements_missing_defaults_without_extra_server_requests() {
+    let mut caps = incremental_caps();
+    caps["diagnosticProvider"] = json!({ "interFileDependencies": false, "workspaceDiagnostics": false });
+    caps["executeCommandProvider"] = json!({ "commands": ["ty.printDebugInformation"] });
+    let h = harness_for("python", "py", &[("ty", caps)], &[]);
+    std::fs::write(h.root.join("pyproject.toml"), "[project]\nrequires-python = '>=3.12'").unwrap();
+    let s = h.launcher.state("ty");
+    *s.responder.lock() = Some(Arc::new(|_, method, _| {
+        (method == "textDocument/diagnostic").then(|| {
+            json!({
+                "kind": "full",
+                "items": [{
+                    "code": "invalid-syntax", "message": "from server", "severity": 1,
+                    "range": {"start":{"line":0,"character":12},"end":{"line":0,"character":19}}
+                }]
+            })
+        })
+    }));
+    let (_, path) = h.open("main.py", "class A[**P = [int]]: pass\nclass B[*Ts = *tuple[int]]: pass\n");
+    eventually(|| shown(&h, &path, "ty").is_some()).await;
+    let messages = shown(&h, &path, "ty").unwrap();
+    assert_eq!(messages.len(), 2, "{messages:?}");
+    assert_eq!(messages[0], "from server");
+    assert!(messages[1].contains("Python 3.13"));
+    assert!(s.requested("workspace/executeCommand").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -5105,6 +5134,41 @@ async fn java_project_name_comes_from_java_debug_main_class_resolution() {
     let sent = h.launcher.state("jdtls").requested("workspace/executeCommand");
     assert_eq!(sent.last().unwrap()["command"], "vscode.java.resolveMainClass");
     assert!(sent.last().unwrap()["arguments"][0].as_str().unwrap().starts_with("file://"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_install_recovers_the_preferred_server_once_and_respects_manual_stop() {
+    let exe = std::env::current_exe().unwrap();
+    let dir = exe.parent().unwrap().to_owned();
+    let h = harness_configured("python", "py", &[("ty", incremental_caps()), ("pyrefly", incremental_caps())], |cfg| {
+        cfg.fallback = cfg.name == "pyrefly";
+        cfg.command = exe.display().to_string();
+    });
+    let ty = h.launcher.state("ty");
+    ty.missing.store(true, Ordering::SeqCst);
+    let (_, path) = h.open("a.py", "x = 1");
+    h.wait_status("ty", ServerStatus::Missing).await;
+    h.wait_status("pyrefly", ServerStatus::Ready).await;
+    ty.missing.store(false, Ordering::SeqCst);
+    let mut changes = ide_lsp::ToolChanges::default();
+    changes.installed.insert("ty".into(), Some(dir.clone()));
+    h.mgr.reconfigure_after_tools(&changes).await;
+    eventually(|| ty.docs.lock().contains_key(&uri_of(&path))).await;
+    assert_eq!(ty.requested("initialize").len(), 1);
+    let id = h.mgr.servers().into_iter().find(|s| s.name == "ty").unwrap().id;
+    changes.installed.insert("ty".into(), Some(h.root.join("other")));
+    h.mgr.reconfigure_after_tools(&changes).await;
+    assert_eq!(h.mgr.servers().iter().find(|s| s.id == id).unwrap().status, ServerStatus::Ready);
+    assert_eq!(ty.requested("initialize").len(), 1);
+    changes.installed.insert("ty".into(), Some(dir));
+    h.mgr.stop(id).await.unwrap();
+    h.mgr.reconfigure_after_tools(&changes).await;
+    assert_eq!(h.mgr.servers().iter().find(|s| s.id == id).unwrap().status, ServerStatus::Stopped);
+    // A tool replacement that failed after stopping its users must still restore them.
+    changes.installed.clear();
+    changes.stopped.push(id);
+    h.mgr.reconfigure_after_tools(&changes).await;
+    eventually(|| ty.requested("initialize").len() == 2).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -16652,4 +16716,37 @@ async fn references_partial_result_token_preserves_first_pass_during_widening() 
     }
 
     h.mgr.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn python_ignores_outdated_syntax_errors() {
+    let h = harness_for("python", "py", &[("mock", incremental_caps())], &[]);
+    let (doc, path) = h.open("main.py", "print(");
+    h.wait_status("mock", ServerStatus::Ready).await;
+    h.mgr.did_change(doc, 2, &[change(rng(0, 6, 0, 6), ")")], &|| "print()".to_owned());
+    let s = h.launcher.state("mock");
+    for (version, message) in [(Some(2), "current"), (Some(1), "outdated"), (None, "unversioned")] {
+        s.peer()
+            .notify(
+                "textDocument/publishDiagnostics",
+                json!({
+                    "uri": uri_of(&path), "version": version, "diagnostics": [
+                        {"range": {"start":{"line":0,"character":0},"end":{"line":0,"character":1}}, "message": message}
+                    ]
+                }),
+            )
+            .unwrap();
+    }
+    let messages = || {
+        h.events
+            .lock()
+            .iter()
+            .filter_map(|event| match event {
+                IdeEvent::Diagnostics { items, .. } => items.first().map(|d| d.message.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    eventually(|| messages().iter().any(|s| s == "unversioned")).await;
+    assert_eq!(messages(), ["current", "unversioned"]);
 }

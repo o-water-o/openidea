@@ -40,6 +40,7 @@ CLAUDE.local.md
 .claude/skills/*
 !.claude/skills/pr
 !.claude/skills/verify
+/docs/plans/python-code-intelligence.md
 
 # Local reference screenshots
 pycharm-screenshots/

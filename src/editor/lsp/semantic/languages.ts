@@ -70,6 +70,8 @@ export interface LanguageSemantics {
   ): { syntax: SemanticRange[]; fallback: SemanticRange[] };
   /** With `rangesIn`: how far past an edit (in UTF-16 units) the edited text can change a range. */
   rangesReach?: number;
+  /** Above this document length, keep mapped marks while typing and rebuild whole-file scopes at idle. */
+  deferSyntaxAbove?: number;
   /** Extra classes for a server token, on top of the generic ones. */
   tokenClasses?(token: SemanticToken): void;
   /** Whether a server token counts as a local for rainbow colouring; default: the generic rule. */

@@ -1,7 +1,6 @@
-//! Python rename's "Search in comments and strings" against the real basedpyright: the rename, the
-//! merged edit the preview shows, applying it and undoing it in one step. Needs
-//! `basedpyright-langserver` on PATH:
-//! `cargo test -p ide-host --test python_rename_comments -- --ignored`
+//! Python rename's "Search in comments and strings" with the default type checker, from
+//! preview through apply and undo. Run with ty on PATH.
+//! `cargo test -p ide-host --test integration -- --ignored python_rename_searches_comments_and_strings`
 use crate::common;
 
 use ide_core::{IdeEvent, Pos, RequestId, WorkspaceEdit};
@@ -66,7 +65,7 @@ async fn rename(host: &Host, doc: ide_core::DocId, pos: Pos, old: &str, new: &st
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
-    panic!("basedpyright did not rename {old}");
+    panic!("Python language server did not rename {old}");
 }
 
 fn read(path: &Path) -> String {
@@ -74,7 +73,7 @@ fn read(path: &Path) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "needs basedpyright-langserver on PATH"]
+#[ignore = "needs ty on PATH"]
 async fn python_rename_searches_comments_and_strings() {
     let tmp = tempfile::tempdir().unwrap();
     let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");

@@ -525,6 +525,7 @@ async fn missing_binary_is_reported_with_install_hint() {
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
+        command_fallback_dir: None,
         launch_error: None,
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
@@ -565,6 +566,254 @@ fn main() {
 #[ignore = "requires ty on PATH"]
 async fn ty_python_end_to_end() {
     python_server_end_to_end("ty").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires ty on PATH"]
+async fn ty_resolves_attached_python_dependencies() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("app");
+    let dependency = base.join("shared library");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&dependency).unwrap();
+    let module = dependency.join("shared_task.py");
+    std::fs::write(&module, "def run_task(): pass\n").unwrap();
+    let path = root.join("main.py");
+    let source = "from shared_task import run_task\nrun_task()\n";
+    std::fs::write(&path, source).unwrap();
+    let mut python = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("python")).unwrap();
+    python.language_servers.retain(|server| server.name == "ty");
+    let cfg = &mut python.language_servers[0];
+    cfg.fallback = false;
+    ide_sdk::apply::configure_python_extra_paths(cfg, &[dependency]);
+    let (mgr, _) = manager(&root, LanguageRegistry::from_configs(vec![python]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &LanguageId::new("python"), 1, source);
+    retry("ty definition in attached project", Duration::from_secs(30), || async {
+        mgr.goto(doc, Pos::new(1, 3), GotoKind::Definition).await.ok()?.into_iter().find(|d| d.path == module)
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires ty and python3 with venv"]
+async fn ty_uses_the_ide_environment_unless_the_project_selects_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let setup = std::process::Command::new("python3")
+        .current_dir(&base)
+        .args([
+            "-I",
+            "-c",
+            r#"
+import pathlib, venv
+for name in ("selected", "configured"):
+    venv.create(name, with_pip=False)
+    site = next(pathlib.Path(name).rglob("site-packages"))
+    (site / "only_here.py").write_text("def origin(): pass\n")
+"#,
+        ])
+        .status()
+        .unwrap();
+    assert!(setup.success());
+    let mut settings = ide_core::settings::Settings::default();
+    let executable = if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" };
+    settings.languages.python.interpreter = base.join("selected").join(executable).to_string_lossy().into_owned();
+    for (project, expected) in [("default", "selected"), ("wrapped", "selected"), ("configured", "configured")] {
+        let root = base.join(format!("app-{project}"));
+        std::fs::create_dir(&root).unwrap();
+        if project == "configured" {
+            std::fs::write(root.join("ty.toml"), "[environment]\npython = '../configured'\n").unwrap();
+        }
+        let path = root.join("main.py");
+        let source = "from only_here import origin\norigin()\n";
+        std::fs::write(&path, source).unwrap();
+        let mut python = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("python")).unwrap();
+        let ty = &mut python.language_servers[0];
+        assert_eq!(ty.name, "ty");
+        ide_sdk::apply::configure_server(ty, &root, &root, &settings);
+        // Exercise the workspace hint independently of the shell's activated environment.
+        ty.env.remove("VIRTUAL_ENV");
+        ty.env.remove("PATH");
+        if project == "wrapped" {
+            ty.initialization_options =
+                Some(toml::from_str("[settings.ty]\ndiagnosticMode = 'openFilesOnly'").unwrap());
+        }
+        let (mgr, _) = manager(&root, LanguageRegistry::from_configs(vec![python]));
+        let doc = DocId::next();
+        mgr.did_open(doc, &path, &LanguageId::new("python"), 1, source);
+        let def = retry(&format!("ty environment for {project}"), Duration::from_secs(20), || async {
+            mgr.goto(doc, Pos::new(1, 2), GotoKind::Definition).await.ok()?.into_iter().next()
+        })
+        .await;
+        assert!(def.path.starts_with(base.join(expected)), "{expected}: {:?}", def.path);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires ty on PATH"]
+async fn ty_type_parameter_defaults_follow_project_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let config = root.join("ty.toml");
+    let path = root.join("example.py");
+    let source = "class A[*Ts = *tuple[int, str]]: pass\nclass B[**P = [int, str]]: pass\nclass C[T = str]: pass\n";
+    std::fs::write(&path, source).unwrap();
+    let configure = |minor: u8| {
+        std::fs::write(&config, format!("[environment]\npython-version = '3.{minor}'\n")).unwrap();
+    };
+    configure(12);
+    let mut python = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("python")).unwrap();
+    python.language_servers.retain(|s| s.name == "ty");
+    let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![python]));
+    let doc = DocId::next();
+    mgr.did_open(doc, &path, &LanguageId::new("python"), 1, source);
+    for (i, minor) in [12, 13, 12].into_iter().enumerate() {
+        if i > 0 {
+            events.lock().clear();
+            configure(minor);
+            mgr.watched_files_changed(&[], std::slice::from_ref(&config), &[], &[]);
+        }
+        let defaults = retry("ty defaults after version change", Duration::from_secs(10), || {
+            let report = events.lock().iter().rev().find_map(|e| match e {
+                IdeEvent::Diagnostics { path: p, source, items, .. } if p.0 == path && source == "ty" => {
+                    let mut positions: Vec<_> = items
+                        .iter()
+                        .filter(|d| d.code.as_deref() == Some("invalid-syntax"))
+                        .map(|d| d.range.start)
+                        .collect();
+                    positions.sort();
+                    Some(positions)
+                }
+                _ => None,
+            });
+            async move { report }
+        })
+        .await;
+        let expected = if minor == 12 { vec![Pos::new(0, 12), Pos::new(1, 12), Pos::new(2, 10)] } else { vec![] };
+        assert_eq!(defaults, expected, "3.{minor}");
+        let check = mgr
+            .document_diagnostics(doc, None, Default::default(), &ide_core::CancellationToken::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            check.iter().filter(|d| d.code.as_deref() == Some("invalid-syntax")).count(),
+            expected.len(),
+            "inspection on 3.{minor}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires ty and python3.9 through python3.14 on PATH"]
+async fn python_syntax_compatibility() {
+    let mismatches = syntax_agreement("ty").await;
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires pyrefly and python3.9 through python3.14 on PATH"]
+async fn pyrefly_python_syntax_compatibility() {
+    let mismatches = syntax_agreement("pyrefly").await;
+    // Pyrefly 1.5.3 misses two defaults on 3.12. Permit fixes, fail on new differences.
+    assert!(mismatches.iter().all(|case| matches!(case, (12, "type_tuple" | "param_spec", true))), "{mismatches:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires basedpyright-langserver and python3.9 through python3.14 on PATH"]
+async fn basedpyright_python_syntax_compatibility() {
+    let mismatches = syntax_agreement("basedpyright").await;
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+/// Use the same, otherwise type-correct inputs for all servers. An empty report
+/// counts as acceptance only after the server actually publishes it.
+async fn syntax_agreement(server: &str) -> Vec<(u8, &'static str, bool)> {
+    const COMPILE: &str = r#"
+import sys
+assert sys.version_info[:2] == (3, int(sys.argv[1]))
+try:
+    compile(sys.argv[2], "<case>", "exec")
+except SyntaxError:
+    sys.exit(42)
+"#;
+    let cases = [
+        ("pattern", "match 1:\n    case 1: pass"),
+        ("exception_group", "try: pass\nexcept* ValueError: pass"),
+        ("nested_quotes", "data = {'key': 1}\nx = f\"{data[\"key\"]}\""),
+        ("bound", "class A[T: int = int]: pass"),
+        ("type_tuple", "class A[*Ts = *tuple[int, str]]: pass"),
+        ("param_spec", "class A[**P = [int, str]]: pass"),
+        ("defaults", "class A[T = str, # note\n U = int]: pass"),
+        ("ordering", "class A[T = str, # note\n U]: pass"),
+        ("empty_default", "def f[T = ](): pass"),
+        ("annotation", "value: list[T = int]"),
+        ("missing_colon", "if True"),
+        ("template", "name = 'Ada'\nx = t\"Hello {name}\""),
+    ];
+    let mut python = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("python")).unwrap();
+    python.language_servers.retain(|s| s.name == server);
+    assert_eq!(python.language_servers.len(), 1);
+    python.language_servers[0].fallback = false;
+    let mut mismatches = Vec::new();
+    let versions = 9..=14;
+    let total = versions.len() * cases.len();
+    for minor in versions {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let section = match server {
+            "pyrefly" => format!("[tool.pyrefly]\npython-version = '3.{minor}'\n"),
+            "ty" => format!("[tool.ty.environment]\npython-version = '3.{minor}'\n"),
+            "basedpyright" => {
+                format!("[tool.basedpyright]\npythonVersion = '3.{minor}'\ntypeCheckingMode = 'standard'\n")
+            }
+            _ => unreachable!(),
+        };
+        std::fs::write(root.join("pyproject.toml"), section).unwrap();
+        let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![python.clone()]));
+        for (name, src) in cases {
+            let path = root.join(format!("{name}.py"));
+            std::fs::write(&path, src).unwrap();
+            mgr.did_open(DocId::next(), &path, &python.id, 1, src);
+        }
+        for (name, src) in cases {
+            let path = root.join(format!("{name}.py"));
+            let interpreter = format!("python3.{minor}");
+            let output = tokio::process::Command::new(&interpreter)
+                .args(["-I", "-S", "-c", COMPILE, &minor.to_string(), src])
+                .output()
+                .await
+                .unwrap_or_else(|e| panic!("{interpreter}: {e}"));
+            let invalid = match output.status.code() {
+                Some(0) => false,
+                Some(42) => true,
+                _ => panic!("{interpreter}: {}", String::from_utf8_lossy(&output.stderr)),
+            };
+            let reported = retry(&format!("{server} 3.{minor} {name}"), Duration::from_secs(20), || {
+                let report = events.lock().iter().rev().find_map(|e| match e {
+                    IdeEvent::Diagnostics { path: p, source, items, .. } if p.0 == path && source == server => {
+                        Some(items.iter().any(|d| match server {
+                            "ty" => d.code.as_deref() == Some("invalid-syntax"),
+                            // Pyright leaves some errors uncoded. Pyrefly includes invalid-type-var.
+                            "basedpyright" | "pyrefly" => d.severity == ide_core::Severity::Error,
+                            _ => unreachable!(),
+                        }))
+                    }
+                    _ => None,
+                });
+                async move { report }
+            })
+            .await;
+            if invalid != reported {
+                println!("Python 3.{minor} {name}: CPython invalid={invalid}, {server} invalid={reported}");
+                mismatches.push((minor, name, invalid));
+            }
+        }
+    }
+    println!("{server} syntax agreement: {}/{total}", total - mismatches.len());
+    mismatches
 }
 
 /// Pyright loads the workspace only after `workspace/didChangeConfiguration`.
@@ -889,6 +1138,7 @@ async fn typescript_language_server_end_to_end() {
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
+        command_fallback_dir: None,
         launch_error: None,
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
@@ -964,6 +1214,7 @@ fn npm_server(tools: &Path, name: &str, bin: &str, init: Option<serde_json::Valu
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
+        command_fallback_dir: None,
         launch_error: None,
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
@@ -1976,11 +2227,21 @@ async fn tailwindcss_language_server_end_to_end() {
     tokio::time::timeout(Duration::from_secs(10), mgr.shutdown_all()).await.unwrap();
 }
 
-/// A notebook's code cells on basedpyright and Ruff (LSP 3.17 notebook sync): names flow from
-/// earlier cells, IPython magics parse, and locations and diagnostics name the cells.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires ruff and ty on PATH"]
+async fn ty_and_ruff_serve_notebook_cells() {
+    python_notebook_cells("ty").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires ruff and basedpyright on PATH"]
 async fn basedpyright_and_ruff_serve_notebook_cells() {
+    python_notebook_cells("basedpyright").await;
+}
+
+/// With LSP 3.17 notebook sync, names flow from earlier cells, IPython magics parse,
+/// and locations and diagnostics name the cells.
+async fn python_notebook_cells(checker: &'static str) {
     use ide_lsp::{NotebookCell, cell_uri};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -1989,13 +2250,13 @@ async fn basedpyright_and_ruff_serve_notebook_cells() {
     let path = root.join("analysis.ipynb");
     std::fs::write(&path, "{}").unwrap();
     let mut python = LanguageRegistry::load(None).unwrap().get(&LanguageId::new("python")).unwrap();
-    python.language_servers.retain(|server| matches!(server.name.as_str(), "basedpyright" | "ruff"));
+    python.language_servers.retain(|server| server.name == checker || server.name == "ruff");
     let (mgr, events) = manager(&root, LanguageRegistry::from_configs(vec![python]));
     let cell = |id: &str, source: &str| NotebookCell { id: id.into(), source: source.into() };
     let first = "import os\nimport sys\n\ndef area(r: float) -> float:\n    return 3.14 * r * r\n";
     let second = "%matplotlib inline\nsize: int = area(2)\nos.pa";
     mgr.sync_notebook(&path, &LanguageId::new("python"), &[cell("first", first), cell("second", second)]);
-    for name in ["basedpyright", "ruff"] {
+    for name in [checker, "ruff"] {
         retry(name, Duration::from_secs(60), || {
             let status = last_status(&events, name);
             if let Some((ServerStatus::Crashed | ServerStatus::Missing | ServerStatus::Misconfigured, msg)) = &status {
@@ -2046,8 +2307,7 @@ async fn basedpyright_and_ruff_serve_notebook_cells() {
         }
     };
     // `float` is not assignable to `int`; the magic on line 0 is no error.
-    let typed =
-        retry("basedpyright cell diagnostics", Duration::from_secs(30), diagnostics("basedpyright", b_uri)).await;
+    let typed = retry("cell type diagnostics", Duration::from_secs(30), diagnostics(checker, b_uri)).await;
     assert!(typed.iter().any(|d| d.range.start.line == 1), "{typed:?}");
     assert!(typed.iter().all(|d| d.range.start.line != 0), "{typed:?}");
     // F401: `sys` is unused.
@@ -2060,7 +2320,7 @@ async fn basedpyright_and_ruff_serve_notebook_cells() {
     retry("diagnostics after the fix", Duration::from_secs(30), || {
         let uri = cell_uri(&path, "second");
         let clear = events.lock().iter().rev().find_map(|e| match e {
-            IdeEvent::Diagnostics { path, source, items } if source == "basedpyright" && path.0 == Path::new(&uri) => {
+            IdeEvent::Diagnostics { path, source, items } if source == checker && path.0 == Path::new(&uri) => {
                 Some(items.is_empty())
             }
             _ => None,

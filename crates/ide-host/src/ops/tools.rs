@@ -4,8 +4,8 @@ use crate::Host;
 use crate::ops::Channel;
 use ide_command::command;
 
-use ide_core::{IdeError, IdeResult, RequestId, ServerId};
-use ide_lsp::LspManager;
+use ide_core::{IdeError, IdeResult, RequestId};
+use ide_lsp::ToolChanges;
 use ide_sdk::Sdk;
 use ide_tools::jdk::{JdkReleases, JdkVendor};
 use ide_tools::{InstallEvent, ToolInfo, ToolUpdate, Tools};
@@ -134,9 +134,6 @@ pub async fn tools_list(host: &Host, window: &str) -> IdeResult<Vec<ToolInfo>> {
     blocking_value(move || tools.list(&langs)).await
 }
 
-/// A language server stopped for a tool install, in the project manager that runs it.
-type StoppedServer = (Arc<LspManager>, ServerId);
-
 /// Installs (or reinstalls) a tool into `<app-data>/tools`, streaming output through
 /// `on_event`. Cancel with `cancel_request(request)`.
 #[command(trust = outside_project)]
@@ -147,55 +144,72 @@ pub async fn tools_install(
     request: RequestId,
     on_event: Channel<InstallEvent>,
 ) -> IdeResult<ToolInfo> {
-    install_restarting_servers(host, window, request, move |tools, langs, cancel| {
-        tools.install(&name, langs, cancel, &|e| {
+    with_tool_servers_stopped(host, window, Some(request), move |tools, langs, cancel| {
+        let info = tools.install(&name, langs, cancel, &|e| {
             let _ = on_event.send(e);
-        })
+        })?;
+        Ok((info, vec![name]))
     })
     .await
 }
 
-/// Runs `install` with the installer of `window`, stopping the language servers that use a tool
-/// folder before it is replaced and starting them again afterwards.
-async fn install_restarting_servers<T: Send + 'static>(
+/// Stop servers using a managed directory before replacing or removing it. Restarting
+/// resolves the executable again, including a fallback after uninstall.
+async fn with_tool_servers_stopped<T: Send + 'static>(
     host: &Host,
     window: &str,
-    request: RequestId,
-    install: impl FnOnce(&Tools, &[ide_language::LanguageConfig], &ide_core::CancellationToken) -> IdeResult<T>
+    request: Option<RequestId>,
+    change: impl FnOnce(
+        &Tools,
+        &[ide_language::LanguageConfig],
+        &ide_core::CancellationToken,
+    ) -> IdeResult<(T, Vec<String>)>
     + Send
     + 'static,
 ) -> IdeResult<T> {
-    // The servers running from the tool (or loading its files) stop just before it is replaced
-    // and start again on the new version: Windows keeps a running program's files locked, and
-    // elsewhere the old install is deleted under the server.
-    let stopped: Arc<Mutex<Vec<StoppedServer>>> = Arc::default();
-    let lsps: Vec<Arc<LspManager>> = host.projects().iter().map(|p| p.lsp.clone()).collect();
+    let changes = Arc::new(Mutex::new(ToolChanges::default()));
+    let lsps: Vec<_> = host.projects().iter().map(|p| p.lsp.clone()).collect();
     let tools = tools(host, window)?.with_before_replace({
-        let (stopped, runtime) = (stopped.clone(), host.runtime.clone());
-        move |dir| {
-            for lsp in &lsps {
-                // On the install's blocking thread: waiting here is what keeps the files free.
-                for id in runtime.block_on(lsp.stop_using(dir)) {
-                    stopped.lock().push((lsp.clone(), id));
+        let (changes, runtime) = (changes.clone(), host.runtime.clone());
+        move |name, dir| {
+            // Joined requests never run the hook and therefore never request a restart.
+            let mut changes = changes.lock();
+            changes.installed.insert(name.to_owned(), dir.map(PathBuf::from));
+            if let Some(dir) = dir {
+                for lsp in &lsps {
+                    changes.stopped.extend(runtime.block_on(lsp.stop_using(dir)));
                 }
             }
         }
     });
     let langs = languages(host, window);
-    let cancel = host.begin_request(request);
-    let result = blocking(move || install(&tools, &langs, &cancel)).await;
-    host.end_request(request);
-    // Language servers whose launch depends on installed tools (jdtls loads the
-    // java-debug bundle) pick the change up.
-    reconfigure_servers(host);
-    for (lsp, id) in std::mem::take(&mut *stopped.lock()) {
-        host.runtime.spawn(async move {
-            if let Err(e) = lsp.restart(id).await {
-                tracing::warn!("restarting language server {id} after a tool install: {e}");
-            }
-        });
+    let cancel = request.map(|id| host.begin_request(id)).unwrap_or_default();
+    let result = blocking(move || change(&tools, &langs, &cancel)).await;
+    if let Some(id) = request {
+        host.end_request(id);
     }
-    result
+    let mut changes = std::mem::take(&mut *changes.lock());
+    // Failed replacements must still bring their stopped servers back after rollback.
+    let installed = result.as_ref().map(|(_, names)| names.as_slice()).unwrap_or_default();
+    changes.installed.retain(|name, _| installed.contains(name));
+    if request.is_none() || !changes.installed.is_empty() || !changes.stopped.is_empty() {
+        let changes = Arc::new(changes);
+        for project in host.projects() {
+            let changes = changes.clone();
+            host.runtime.spawn(async move {
+                project.lsp.reconfigure_after_tools(&changes).await;
+                if let Some(bridge) = &project.kotlin_bridge
+                    && project.lsp.servers().iter().any(|s| {
+                        s.name == "jdtls"
+                            && (changes.installed.contains_key(&s.name) || changes.stopped.contains(&s.id))
+                    })
+                {
+                    bridge.schedule();
+                }
+            });
+        }
+    }
+    result.map(|(value, _)| value)
 }
 
 /// Newer versions of the tools the IDE installed (release downloads and npm packages).
@@ -253,7 +267,7 @@ pub async fn tools_install_downloaded_updates(
     if pending.is_empty() {
         return Ok(Vec::new());
     }
-    install_restarting_servers(host, window, request, move |tools, langs, cancel| {
+    with_tool_servers_stopped(host, window, Some(request), move |tools, langs, cancel| {
         let emit = |e| {
             let _ = on_event.send(e);
         };
@@ -267,7 +281,8 @@ pub async fn tools_install_downloaded_updates(
                 Err(e) => emit(InstallEvent::Line { text: format!("{}: {}", update.name, e.message) }),
             }
         }
-        Ok(installed)
+        let names = installed.iter().map(|u| u.name.clone()).collect();
+        Ok((installed, names))
     })
     .await
 }
@@ -275,11 +290,10 @@ pub async fn tools_install_downloaded_updates(
 /// Removes a tool the IDE installed.
 #[command(trust = outside_restricted)]
 pub async fn tools_uninstall(host: &Host, window: &str, name: String) -> IdeResult<ToolInfo> {
-    let tools = tools(host, window)?;
-    let langs = languages(host, window);
-    let info = blocking(move || tools.uninstall(&name, &langs)).await?;
-    reconfigure_servers(host);
-    Ok(info)
+    with_tool_servers_stopped(host, window, None, move |tools, langs, _| {
+        Ok((tools.uninstall(&name, langs)?, Vec::new()))
+    })
+    .await
 }
 
 /// JDK distributions Download JDK offers.

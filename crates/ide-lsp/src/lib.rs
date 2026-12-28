@@ -58,6 +58,7 @@ mod ts_ancestor_modules;
 mod ts_file_moves;
 mod ts_parameter_hints;
 mod tsserver_bridge;
+mod ty;
 pub mod types;
 mod unity;
 mod unity_asmdef;
@@ -472,6 +473,15 @@ impl Drop for WatchedFilesHold<'_> {
     fn drop(&mut self) {
         self.0.watched_hold.release(self.0);
     }
+}
+
+/// Tool changes in one installer run, shared by all project windows.
+#[derive(Default)]
+pub struct ToolChanges {
+    /// A private tool directory, or None for in-place installs in a shared toolchain.
+    pub installed: HashMap<String, Option<PathBuf>>,
+    /// Servers stopped to release files, including dependencies of other tools.
+    pub stopped: Vec<ide_core::ServerId>,
 }
 
 pub struct LspManager {
@@ -7019,6 +7029,12 @@ impl LspManager {
     }
 
     pub async fn reconfigure(&self) {
+        self.reconfigure_after_tools(&ToolChanges::default()).await;
+    }
+
+    /// Fold tool changes into the normal settings pass so a changed launch configuration
+    /// and a replaced executable never schedule two starts of the same server.
+    pub async fn reconfigure_after_tools(&self, tools: &ToolChanges) {
         let _reconfigure = self.reconfigure_lock.lock().await;
         if !self.execution_allowed.load(Ordering::Acquire) {
             let servers = self.servers.lock().clone();
@@ -7039,9 +7055,17 @@ impl LspManager {
                 continue;
             }
             // The settings hook may run tools (`npm root -g`), as when the server starts.
-            let next = match tokio::task::spawn_blocking({
+            let installed = tools.installed.get(&s.name).cloned();
+            let (next, restart) = match tokio::task::spawn_blocking({
                 let (me, s) = (me.clone(), s.clone());
-                move || me.configured(&s)
+                move || {
+                    let next = me.configured(&s);
+                    let restart = installed.is_some_and(|dir| {
+                        s.status() != ide_core::event::ServerStatus::Stopped
+                            && dir.is_none_or(|dir| launch::resolves_in(&next, &s.root, &dir))
+                    });
+                    (next, restart)
+                }
             })
             .await
             {
@@ -7051,13 +7075,15 @@ impl LspManager {
                     continue;
                 }
             };
+            let tool_changed = restart || tools.stopped.contains(&s.id);
             let current = s.instance_config();
             let locale_changed = s.effective_locale().is_some_and(|l| l != next_locale);
-            if next == current && !locale_changed {
+            if !tool_changed && next == current && !locale_changed {
                 continue;
             }
             let without_settings = |c: &LanguageServerConfig| LanguageServerConfig { settings: None, ..c.clone() };
-            if !locale_changed
+            if !tool_changed
+                && !locale_changed
                 && let Some(run) = s.running()
                 && without_settings(&next) == without_settings(&current)
                 && !jdtls::source_paths_removed(&current, &next)
@@ -7074,26 +7100,26 @@ impl LspManager {
                 ide_core::event::ServerStatus::Ready
                 | ide_core::event::ServerStatus::Busy
                 | ide_core::event::ServerStatus::Starting => {
-                    tracing::info!(
-                        "{}: {} changed, restarting",
-                        s.name,
-                        if locale_changed && next == current { "locale" } else { "configuration" }
-                    );
+                    let reason = if tool_changed {
+                        "tool"
+                    } else if locale_changed {
+                        "locale"
+                    } else {
+                        "configuration"
+                    };
+                    tracing::info!("{}: {reason} changed, restarting", s.name);
                     self.stop_instance(&s, false).await;
-                    s.reset_for_restart();
-                    self.ensure_started(&s);
                 }
-                // Missing / crashed / misconfigured servers retry with the new configuration (e.g. a new PATH).
                 ide_core::event::ServerStatus::Missing
                 | ide_core::event::ServerStatus::Crashed
                 | ide_core::event::ServerStatus::Misconfigured
-                    if next != current =>
-                {
-                    s.reset_for_restart();
-                    self.ensure_started(&s);
-                }
-                _ => {}
+                    if tool_changed || next != current => {}
+                // Only revive servers the installer itself stopped.
+                ide_core::event::ServerStatus::Stopped if tool_changed => {}
+                _ => continue,
             }
+            s.reset_for_restart();
+            self.ensure_started(&s);
         }
         self.attach_fallbacks();
         self.detach_shadowed_fallbacks().await;
@@ -7390,7 +7416,7 @@ impl LspManager {
             .filter(|s| s.running().is_some() || s.is_starting())
             .filter(|s| {
                 s.resolved_binary.read().as_deref().is_some_and(|b| b.starts_with(dir))
-                    || config_mentions(&s.effective_config(), dir)
+                    || config_mentions(&s.instance_config(), dir)
             })
             .cloned()
             .collect();
@@ -7546,10 +7572,20 @@ fn no_hierarchy_target() -> IdeError {
 
 /// Whether a server's launch names a path inside `dir` (a bundle it loads, a jar on its command line).
 fn config_mentions(config: &LanguageServerConfig, dir: &Path) -> bool {
-    let Ok(text) = serde_json::to_string(config) else { return false };
-    let dir = dir.to_string_lossy();
-    // In JSON a Windows path's backslashes are escaped; the launch may also use forward slashes.
-    [dir.replace('\\', "\\\\"), dir.replace('\\', "/")].iter().any(|d| text.contains(d.as_str()))
+    let dir = dir.to_string_lossy().replace('\\', "/");
+    let uses = |path: &str| Path::new(&path.replace('\\', "/")).starts_with(&dir);
+    // PATH includes every managed tool. Only the resolved executable and launch dependencies count.
+    uses(&config.command)
+        || config.args.iter().any(|arg| {
+            let value = arg.split_once('=').map_or(arg.as_str(), |(_, value)| value);
+            uses(value.strip_prefix("-javaagent:").unwrap_or(value))
+        })
+        || config.env.iter().any(|(k, v)| !ide_core::tool_path::is_path_var(k) && uses(v))
+        || config
+            .initialization_options
+            .as_ref()
+            .and_then(|options| options.get("bundles")?.as_array())
+            .is_some_and(|bundles| bundles.iter().any(|b| b.as_str().is_some_and(uses)))
 }
 
 #[cfg(test)]
@@ -7564,7 +7600,18 @@ command = "jdtls""#,
         )
         .unwrap();
         let tool = Path::new(r"C:\Users\me\AppData\Roaming\openidea\tools\java-debug");
+        config.env.insert("PATH".into(), tool.join("bin").to_string_lossy().into_owned());
         assert!(!config_mentions(&config, tool));
+        config.env.insert("CACHE".into(), format!("{}-extras", tool.display()));
+        assert!(!config_mentions(&config, tool));
+        config.args = vec![format!("--bundle={}-extras/bin/x.jar", tool.display())];
+        assert!(!config_mentions(&config, tool));
+        config.args.clear();
+        config.initialization_options = Some(
+            toml::from_str(r#"bundles = ["C:/Users/me/AppData/Roaming/openidea/tools/java-debug/bin/x.jar"]"#).unwrap(),
+        );
+        assert!(config_mentions(&config, tool));
+        config.initialization_options = None;
         config.args = vec![r"-javaagent:C:\Users\me\AppData\Roaming\openidea\tools\java-debug\bin\x.jar".into()];
         assert!(config_mentions(&config, tool));
         config.args = vec!["--bundle=C:/Users/me/AppData/Roaming/openidea/tools/java-debug/bin/x.jar".into()];

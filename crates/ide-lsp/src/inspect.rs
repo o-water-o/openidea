@@ -219,7 +219,7 @@ impl LspManager {
         }
         let per_server = targets.iter().map(|t| async {
             let raw = if t.caps().has("diagnosticProvider") {
-                self.pull_diagnostics(t, &snap.uri, cancel, opts.timeout).await
+                self.pull_diagnostics(t, &snap.uri, &snap.text, cancel, opts.timeout).await
             } else {
                 wait_for_publish(&t.server, &snap.path, since, opts, cancel).await
             };
@@ -266,7 +266,7 @@ impl LspManager {
             let mut opened = scope::TransientFiles::empty(self, t);
             let raw = if t.caps().has("diagnosticProvider") {
                 opened.hold(&snapshot, language, text);
-                self.pull_diagnostics(t, &opened.files[0].1, cancel, opts.timeout).await
+                self.pull_diagnostics(t, &opened.files[0].1, &doc, cancel, opts.timeout).await
             } else {
                 let receiver = opened.hold_for_diagnostics(&snapshot, language, text);
                 wait_for_snapshot_publish(receiver, opts, cancel).await
@@ -337,7 +337,7 @@ impl LspManager {
                 // A pull asks for this text; a push server is waited on to publish for it.
                 let raw = if pull {
                     server.wait_idle(left(), cancel).await;
-                    self.pull_diagnostics(&t, &snap.uri, cancel, left()).await
+                    self.pull_diagnostics(&t, &snap.uri, &snap.text, cancel, left()).await
                 } else {
                     let opts = InspectOptions { concurrency: 1, timeout: left(), settle: CHECK_SETTLE };
                     wait_for_publish(server, &snap.path, since, opts, cancel).await
@@ -418,6 +418,7 @@ impl LspManager {
         &self,
         t: &Target,
         uri: &lsp::Uri,
+        text: &Arc<DocText>,
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> IdeResult<Vec<lsp::Diagnostic>> {
@@ -445,9 +446,13 @@ impl LspManager {
             }
         };
         let items = report.get("items").cloned().unwrap_or(Value::Array(Vec::new()));
-        serde_json::from_value(items).map_err(|e| {
+        let mut diagnostics = serde_json::from_value(items).map_err(|e| {
             IdeError::new(ErrorKind::Protocol, format!("{}: bad textDocument/diagnostic report: {e}", t.server.name))
-        })
+        })?;
+        if t.server.name == "ty" {
+            crate::ty::check_defaults(&t.server, &t.run, text, &mut diagnostics, cancel, left()).await;
+        }
+        Ok(diagnostics)
     }
 }
 

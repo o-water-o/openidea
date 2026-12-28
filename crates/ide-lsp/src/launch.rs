@@ -1,7 +1,7 @@
 //! Starting server processes: binary resolution and the [`Launcher`] seam.
 
 use ide_core::CancellationToken;
-use ide_core::tool_path::search_path_in;
+use ide_core::tool_path::{is_path_var, path_override, search_path_in};
 use ide_jsonrpc::{Handler, Peer};
 use ide_language::LanguageServerConfig;
 use std::ffi::{OsStr, OsString};
@@ -107,7 +107,7 @@ impl Launcher for ProcessLauncher {
             // A plugin's server: the approved program, unchanged since.
             Some(pin) => Some(pin.verify().map_err(LaunchError::Failed)?.to_path_buf()),
             None => {
-                let mut remaining = search.clone();
+                let mut remaining = command_path(config, &search);
                 let is_explicit = Path::new(&config.command).parent().is_some_and(|p| !p.as_os_str().is_empty());
                 let resolved = loop {
                     let Some(binary) = ide_core::tool_path::find_command(&config.command, &remaining, root)
@@ -198,19 +198,26 @@ fn required_env_set(config: &LanguageServerConfig, root: &Path) -> bool {
     })
 }
 
-fn is_path_var(key: &str) -> bool {
-    if cfg!(windows) { key.eq_ignore_ascii_case("PATH") } else { key == "PATH" }
-}
-
-/// A configured `PATH` (e.g. a selected toolchain prepended) also resolves the binary; else
+/// The server's configured `PATH` (e.g. a selected toolchain prepended), else
 /// the project's (a Nix devshell's language servers), then the IDE's.
 pub(crate) fn server_search_path(config: &LanguageServerConfig, root: &Path) -> OsString {
-    config
-        .env
-        .get("PATH")
-        .or_else(|| config.env.iter().find(|(key, _)| is_path_var(key)).map(|(_, value)| value))
-        .map(OsString::from)
-        .unwrap_or_else(|| search_path_in(root))
+    path_override(&config.env).map(OsString::from).unwrap_or_else(|| search_path_in(root))
+}
+
+fn command_path(config: &LanguageServerConfig, search: &OsStr) -> OsString {
+    match &config.command_fallback_dir {
+        Some(dir) => ide_core::tool_path::with_fallback(search, dir),
+        None => search.to_owned(),
+    }
+}
+
+/// An install may supersede a fallback, but it cannot supersede a pinned command.
+pub(super) fn resolves_in(config: &LanguageServerConfig, root: &Path, dir: &Path) -> bool {
+    if config.pinned.is_some() {
+        return false;
+    }
+    let path = command_path(config, &server_search_path(config, root));
+    ide_core::tool_path::find_command(&config.command, &path, root).is_some_and(|next| next.starts_with(dir))
 }
 
 /// What a version manager's shim says when the active version has no such tool.
@@ -507,6 +514,57 @@ mod tests {
         // The process's own `PATH` starts the search, then per-user and system dirs.
         let first_env = std::env::split_paths(&std::env::var_os("PATH").unwrap()).find(|d| d.is_absolute()).unwrap();
         assert_eq!(dirs.first(), Some(&first_env), "{dirs:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn binary_fallback_does_not_change_the_child_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let venv = root.join(".venv");
+        let project = venv.join("bin");
+        let managed = root.join("tools/ty/bin");
+        let system = root.join("system");
+        for dir in [&project, &managed, &system] {
+            std::fs::create_dir_all(dir).unwrap();
+            let exe = dir.join("ty");
+            std::fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut config: LanguageServerConfig = toml::from_str("name = 'ty'\ncommand = 'ty'").unwrap();
+        config.command_fallback_dir = Some(project.clone());
+        let path = std::env::join_paths([&project, &managed, &system, &project]).unwrap();
+        config.env.insert("PATH".into(), path.clone().into_string().unwrap());
+        let launched = |cfg: &LanguageServerConfig| {
+            assert!(ProcessLauncher.available(cfg, root));
+            let (_, binary) = ProcessLauncher
+                .launch_resolved(
+                    cfg,
+                    root,
+                    Arc::new(ide_jsonrpc::NoopHandler),
+                    Box::new(|_| {}),
+                    &CancellationToken::new(),
+                )
+                .unwrap();
+            binary.unwrap()
+        };
+        assert_eq!(launched(&config), managed.join("ty"));
+        assert!(resolves_in(&config, root, &managed));
+        assert_eq!(server_search_path(&config, root), path, "helpers still see the project interpreter first");
+        config.command = project.join("ty").display().to_string();
+        assert_eq!(launched(&config), project.join("ty"));
+        assert!(!resolves_in(&config, root, &managed));
+        config.command = "ty".into();
+        let mut custom = config.clone();
+        custom.env.insert("PATH".into(), system.display().to_string());
+        assert!(!resolves_in(&custom, root, &managed));
+        std::fs::remove_file(managed.join("ty")).unwrap();
+        assert_eq!(launched(&config), system.join("ty"));
+        std::fs::remove_file(system.join("ty")).unwrap();
+        assert_eq!(launched(&config), project.join("ty"));
+        std::fs::remove_file(project.join("ty")).unwrap();
+        assert!(!ProcessLauncher.available(&config, root));
     }
 
     #[cfg(unix)]

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useFormFactor } from "@/platform/formFactor";
+import { useProject } from "@/platform/project";
 import { SheetNavContext, type SheetNav } from "@/ui";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import {
@@ -233,7 +234,7 @@ describe("tools store", () => {
     // Rust has its server; only the debugger is missing.
     expect(langs.find((l) => l.name === "Rust")!.missing.map((t) => t.name)).toEqual(["codelldb"]);
     // The first installable of interchangeable servers.
-    expect(langs.find((l) => l.name === "Python")!.missing.map((t) => t.name)).toEqual(["basedpyright"]);
+    expect(langs.find((l) => l.name === "Python")!.missing.map((t) => t.name)).toEqual(["ty"]);
 
     expect(filterLanguages(langs, "dlv", false).map((l) => l.name)).toEqual(["Go"]);
     expect(filterLanguages(langs, "codelldb", false).map((l) => l.name)).toEqual(["C++", "C", "Rust"]);
@@ -246,6 +247,15 @@ describe("tools store", () => {
     expect(groupByLanguage(tools, "sv-SE").map((language) => language.name)).toEqual(["Z Language", "Ö Language"]);
   });
 
+  it("offers the first installable Python server in fallback order even when tools arrive alphabetically", () => {
+    const tools = sampleTools()
+      .filter((t) => t.languages.includes("Python"))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    expect(groupByLanguage(tools)[0]!.missing.map((t) => t.name)).toEqual(["ty"]);
+    const unavailable = tools.map((t) => (t.name === "ty" ? { ...t, canInstall: false } : t));
+    expect(groupByLanguage(unavailable)[0]!.missing.map((t) => t.name)).toEqual(["basedpyright"]);
+  });
+
   it("still reports a missing Python analyzer when Ruff and refactorings are installed", () => {
     const python = sampleTools().filter((t) => t.languages.includes("Python"));
     const template = python[0]!;
@@ -254,10 +264,10 @@ describe("tools store", () => {
       { ...template, name: "pylsp", alternatives: [], companion: true, status: "installed" as const },
     ];
     const entry = groupByLanguage([...python, ...supplemental])[0]!;
-    expect(entry.missing.map((t) => t.name)).toEqual(["basedpyright"]);
+    expect(entry.missing.map((t) => t.name)).toEqual(["ty"]);
     expect(
       groupByLanguage([
-        ...python.map((t) => (t.name === "pyright" ? { ...t, status: "onPath" as const } : t)),
+        ...python.map((t) => (t.name === "basedpyright" ? { ...t, status: "onPath" as const } : t)),
         ...supplemental,
       ])[0]!.missing,
     ).toEqual([]);
@@ -402,7 +412,7 @@ describe("missing language server prompt", () => {
       name: "ruff",
       displayName: "Ruff",
       command: "ruff",
-      installMethod: "uv (virtualenv)",
+      installMethod: "GitHub release",
       languages: ["Python"],
       alternatives: [],
       companion: false,
@@ -410,7 +420,7 @@ describe("missing language server prompt", () => {
     await promptInstall("ruff", true, new Set(), "formatter");
     expect(notes.at(-1)).toMatchObject({
       title: "Ruff is not installed",
-      body: "Reformat Code needs Ruff. Install it via uv (virtualenv)?",
+      body: "Reformat Code needs Ruff. Install it via GitHub release?",
       key: missingKey("ruff"),
     });
   });
@@ -479,19 +489,31 @@ describe("missing language server prompt", () => {
   });
 
   it("offers a primary analyzer despite installed Python supplemental servers", async () => {
-    const template = sampleTools().find((t) => t.name === "basedpyright")!;
+    const template = sampleTools().find((t) => t.name === "ty")!;
     backend.tools.push(
       { ...template, name: "ruff", alternatives: [], status: "onPath" },
       { ...template, name: "pylsp", alternatives: [], companion: true, status: "installed" },
     );
-    expect(await promptInstall("basedpyright")).toBe(true);
-    expect(notes.map((n) => n.key)).toEqual([missingKey("basedpyright")]);
+    expect(await promptInstall("ty")).toBe(true);
+    expect(notes.map((n) => n.key)).toEqual([missingKey("ty")]);
   });
 
   it("stays silent when a genuine Python analyzer fallback is available", async () => {
-    backend.tools = backend.tools.map((t) => (t.name === "pyright" ? { ...t, status: "onPath" } : t));
-    expect(await promptInstall("basedpyright")).toBe(false);
+    backend.tools = backend.tools.map((t) => (t.name === "basedpyright" ? { ...t, status: "onPath" } : t));
+    expect(await promptInstall("ty")).toBe(false);
     expect(notes).toEqual([]);
+  });
+
+  it("offers the chosen server when the installed alternative is disabled", async () => {
+    backend.tools = backend.tools.map((t) => (t.name === "ty" ? { ...t, status: "onPath" } : t));
+    const { settings } = useProject.getState();
+    try {
+      useProject.setState({ settings: { languageServers: { ty: { enabled: false } } } as typeof settings });
+      expect(await promptInstall("basedpyright")).toBe(true);
+      expect(notes.map((n) => n.key)).toEqual([missingKey("basedpyright")]);
+    } finally {
+      useProject.setState({ settings });
+    }
   });
 
   it("offers the missing Vue server even when vtsls and ESLint are installed", async () => {
@@ -546,8 +568,8 @@ describe("missing language server prompt", () => {
 
   it("offers only the first missing server of interchangeable ones", async () => {
     const off = installMissingServerPrompts();
-    // basedpyright is missing, so its fallbacks start and turn out missing too; gopls isn't one of them.
-    ["basedpyright", "pyright", "ty", "pyrefly", "gopls"].forEach((name, i) =>
+    // ty is missing, so its fallbacks start and turn out missing too; gopls isn't one of them.
+    ["ty", "basedpyright", "pyright", "pyrefly", "gopls"].forEach((name, i) =>
       emitLocalIdeEvent({
         type: "languageServer",
         server: 10 + i,
@@ -560,19 +582,19 @@ describe("missing language server prompt", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(notes.map((n) => n.key)).toEqual([missingKey("basedpyright"), missingKey("gopls")]);
+    expect(notes.map((n) => n.key)).toEqual([missingKey("ty"), missingKey("gopls")]);
     off();
   });
 
   it("offers a fallback when the servers before it can't be installed", async () => {
     setToolsBackend(
       new MemoryToolsBackend(
-        sampleTools().map((t) => (t.name === "basedpyright" ? { ...t, canInstall: false } : t)),
+        sampleTools().map((t) => (t.name === "ty" ? { ...t, canInstall: false } : t)),
         1,
       ),
     );
     const off = installMissingServerPrompts();
-    for (const [i, name] of ["basedpyright", "pyright", "ty"].entries()) {
+    for (const [i, name] of ["ty", "basedpyright", "pyright"].entries()) {
       emitLocalIdeEvent({
         type: "languageServer",
         server: 20 + i,
@@ -585,14 +607,14 @@ describe("missing language server prompt", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(notes.map((n) => n.key)).toEqual([missingKey("pyright")]);
+    expect(notes.map((n) => n.key)).toEqual([missingKey("basedpyright")]);
     off();
   });
 
   it("offers the first server that reports missing when earlier ones are off from the start", async () => {
     const off = installMissingServerPrompts();
-    // basedpyright turned off in settings never starts, so never reports.
-    for (const [i, name] of ["pyright", "ty"].entries()) {
+    // ty turned off in settings never starts, so never reports.
+    for (const [i, name] of ["basedpyright", "pyright"].entries()) {
       emitLocalIdeEvent({
         type: "languageServer",
         server: 40 + i,
@@ -605,7 +627,7 @@ describe("missing language server prompt", () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
-    expect(notes.map((n) => n.key)).toEqual([missingKey("pyright")]);
+    expect(notes.map((n) => n.key)).toEqual([missingKey("basedpyright")]);
     off();
   });
 
@@ -749,7 +771,7 @@ describe("LanguageServersPage", () => {
       name: "Language server for Python",
     });
     const rows = [...group.querySelectorAll<HTMLElement>("[data-tool]")];
-    expect(rows.map((r) => r.dataset.tool)).toEqual(["basedpyright", "pyright", "ty", "pyrefly"]);
+    expect(rows.map((r) => r.dataset.tool)).toEqual(["ty", "basedpyright", "pyright", "pyrefly"]);
     await user.click(toolItem("ty"));
     expect(within(screen.getByLabelText("ty (Python) details")).queryByRole("radio")).toBeNull();
   });

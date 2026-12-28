@@ -4,7 +4,7 @@
 
 use crate::process::{host_var_os, host_var_os_in, login_env};
 use crate::version_managers;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -36,6 +36,15 @@ pub fn search_path() -> OsString {
 /// ([`crate::project_env`], e.g. a Nix devshell's) comes first.
 pub fn search_path_in(dir: &Path) -> OsString {
     search_path_for(Some(dir))
+}
+
+pub fn is_path_var(key: &str) -> bool {
+    if cfg!(windows) { key.eq_ignore_ascii_case("PATH") } else { key == "PATH" }
+}
+
+/// A server's explicit search path, including an intentionally empty one.
+pub fn path_override(env: &BTreeMap<String, String>) -> Option<&str> {
+    env.get("PATH").or_else(|| env.iter().find(|(key, _)| is_path_var(key)).map(|(_, value)| value)).map(String::as_str)
 }
 
 fn search_path_for(dir: Option<&Path>) -> OsString {
@@ -76,6 +85,18 @@ pub fn gem_bin_dirs(output: &str) -> Vec<PathBuf> {
         }
     }
     dirs
+}
+
+/// Virtualenv directory of a Python executable (`<venv>/bin/python`), if it is one.
+pub fn venv_of(python: &Path) -> Option<PathBuf> {
+    let home = python.parent()?.parent()?;
+    home.join("pyvenv.cfg").is_file().then(|| home.to_path_buf())
+}
+
+/// Keep the original search order except for a toolchain directory used as a last resort.
+pub fn with_fallback(search: &OsStr, fallback: &Path) -> OsString {
+    let dirs = std::env::split_paths(search).filter(|dir| dir != fallback);
+    std::env::join_paths(dirs.chain([fallback.to_path_buf()])).unwrap_or_else(|_| search.to_owned())
 }
 
 /// Resolves a command on the shared path, or an explicit path relative to `root`.

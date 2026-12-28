@@ -6,6 +6,7 @@
  */
 import { executeAction } from "@/platform/actions";
 import { onIdeEvent } from "@/platform/ipc";
+import { useProject } from "@/platform/project";
 import { notifications } from "@/workbench/contributions";
 import { expiredKey } from "./expired";
 import { VUE_LANGUAGE_SERVER } from "./serverChoice";
@@ -19,8 +20,8 @@ export const missingKey = (name: string) => `lsp-missing-${name}`;
 export type InstallPurpose = "codeInsight" | "formatter" | { refactoring: string };
 
 /**
- * `offered`: servers already offered for install. A fallback of one of them (pyright
- * after basedpyright) stays quiet: installing the first is enough, and the Language
+ * `offered`: servers already offered for install. A fallback of one of them (basedpyright
+ * after ty) stays quiet: installing the first is enough, and the Language
  * Servers… page offers the others. So does a companion server (pylsp-rope's refactorings),
  * until one of its refactorings is invoked.
  */
@@ -55,6 +56,7 @@ export async function promptInstall(
   if (position > 0 && tool.alternatives.slice(0, position).some((n) => offered.has(n))) return false;
   const formatter = purpose === "formatter" || tool.kind === "formatter";
   // An installed alternative (typescript-language-server for vtsls) already serves these files.
+  const servers = useProject.getState().settings?.languageServers;
   const served = useTools
     .getState()
     .tools.some(
@@ -62,6 +64,7 @@ export async function promptInstall(
         t.name !== name &&
         t.kind === tool.kind &&
         t.status !== "missing" &&
+        (t.kind !== "languageServer" || servers?.[t.name]?.enabled !== false) &&
         (!tool.alternatives.length || tool.alternatives.includes(t.name)) &&
         t.languages.some((l) => tool.languages.includes(l)),
     );

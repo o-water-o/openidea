@@ -508,10 +508,8 @@ fn local_entries(data: &Path) -> Vec<PathBuf> {
                     }
                 };
                 let name = entry.file_name();
-                let venv = ide_tools::registry::TOOLS.iter().any(|tool| {
-                    name == tool.name && matches!(tool.method, ide_tools::registry::Method::PipVenv { .. })
-                });
-                if venv {
+                // A tool now shipped as a native binary may still have a legacy virtualenv.
+                if entry.path().join("venv").is_dir() {
                     tracing::info!(?name, "leaving non-relocatable legacy tool; reinstall into Local when needed");
                 } else {
                     entries.push(Path::new("tools").join(name));
@@ -960,11 +958,15 @@ mod tests {
         let wrapper = format!("@echo off\r\n\"{}/payload.exe\" %*\r\n", old.join("tools/demo").display());
         fs::write(old.join("tools/demo/bin/demo.cmd"), wrapper).unwrap();
         fs::create_dir_all(old.join("tools/ty/venv")).unwrap();
+        fs::create_dir_all(old.join("tools/ruff/bin")).unwrap();
+        fs::write(old.join("tools/ruff/bin/ruff.exe"), "native").unwrap();
         fs::write(old.join("git-credentials.json"), "secret").unwrap();
         fs::create_dir_all(old.join("index")).unwrap();
         migrate_entries(&old, &new);
         assert!(!old.join("tools/demo").exists());
         assert!(old.join("tools/ty/venv").exists());
+        assert!(!new.join("tools/ty").exists());
+        assert_eq!(fs::read_to_string(new.join("tools/ruff/bin/ruff.exe")).unwrap(), "native");
         assert!(old.join("git-credentials.json").exists());
         assert!(fs::read_to_string(new.join("tools/demo/bin/demo.cmd")).unwrap().contains("%~dp0.."));
         fs::create_dir_all(old.join("index")).unwrap();

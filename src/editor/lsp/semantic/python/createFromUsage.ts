@@ -10,11 +10,10 @@ import { forEachDiagnostic } from "@codemirror/lint";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import type { ContributedIntention } from "@/editor/api";
 import { tx } from "@/platform/i18n";
+import { PYTHON_UNDEFINED_NAME } from "@/platform/pythonDiagnostics";
 import { docOf } from "../../lsp";
 import type { EditorDiagnostic } from "../../diagnostics";
 
-/** Unresolved-name and missing-attribute codes of basedpyright/pyright, Ruff, ty and pyrefly. */
-export const UNDEFINED_NAME = new Set(["reportUndefinedVariable", "F821", "unresolved-reference", "unknown-name"]);
 const MISSING_ATTRIBUTE = new Set(["reportAttributeAccessIssue", "unresolved-attribute", "missing-attribute"]);
 
 export interface CreateFix {
@@ -187,7 +186,7 @@ export function createFixes(state: EditorState, from: number, to: number): Creat
   forEachDiagnostic(state, (d, dFrom, dTo) => {
     const code = (d as EditorDiagnostic).problem?.code;
     if (code == null || dFrom > to || dTo < from || seen.has(dFrom)) return;
-    if (UNDEFINED_NAME.has(code)) fixes.push(...createForName(tree, state.doc, dFrom, unit));
+    if (PYTHON_UNDEFINED_NAME.has(code)) fixes.push(...createForName(tree, state.doc, dFrom, unit));
     else if (MISSING_ATTRIBUTE.has(code)) fixes.push(...createForAttribute(tree, state.doc, dFrom, unit));
     else return;
     seen.add(dFrom);

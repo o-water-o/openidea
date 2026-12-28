@@ -25,6 +25,7 @@ import { queueTask, upsertTask } from "@/workbench/tasks";
 const MISSING_IMPORT_CODES = new Set([
   "reportMissingImports",
   "reportMissingModuleSource",
+  "import-not-found",
   "unresolved-import",
   "missing-import",
   "missing-source-for-stubs",

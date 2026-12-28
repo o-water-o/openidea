@@ -507,9 +507,14 @@ impl ClientHandler {
         {
             return;
         }
-        // A late answer for an older version of the text is shown, but isn't fresh (`check_files`).
-        let obsolete =
-            params.version.is_some_and(|v| mgr.docs.lock().values().any(|d| d.path == path && d.version > v));
+        // Python publishes syntax errors while typing. A delayed report must not
+        // replace a correction (including a newer empty report) in the editor.
+        let obsolete = params.version.and_then(|v| {
+            mgr.docs.lock().values().find(|d| d.path == path && d.version > v).map(|d| d.language.clone())
+        });
+        if obsolete.as_ref().is_some_and(|lang| lang.as_str() == "python") {
+            return;
+        }
         let enc = self.encoding();
         if self.server.name == crate::dockerfile::LEGACY_SERVER {
             let doc_text = mgr.text_for_path(&path);
@@ -521,7 +526,7 @@ impl ClientHandler {
             );
         }
         let Some(shown) = self.server.with_live_generation(self.generation, |_| {
-            if obsolete {
+            if obsolete.is_some() {
                 self.server.set_obsolete_diagnostics(path.clone(), params.diagnostics)
             } else {
                 self.server.set_diagnostics(path.clone(), params.diagnostics)
@@ -1117,6 +1122,16 @@ pub(crate) fn all_settings(cfg: &ide_language::LanguageServerConfig) -> Value {
     }
     if let Some(settings) = &cfg.settings {
         merge(&mut out, settings.clone());
+    }
+    // ty asks for a single workspace section. A wrapped user section would
+    // otherwise hide the interpreter hint and dependency paths at the top level.
+    if cfg.name == "ty"
+        && let Some(wrapped) = out.pointer("/settings/ty").or_else(|| out.get("ty")).cloned()
+        && let Some(fields) = out.as_object_mut()
+    {
+        fields.remove("settings");
+        fields.remove("ty");
+        merge(&mut out, wrapped);
     }
     // The IDE sends this snapshot separately via java-analyzer/replaceLibraries.
     if cfg.name == "java-analyzer"

@@ -6,7 +6,7 @@
 import { create } from "zustand";
 import type { Diagnostic, Severity } from "@/bindings";
 import { isLibraryPath } from "@/editor/api";
-import { onIdeEvent } from "@/platform/ipc";
+import { onEditorDiagnostics, pythonDiagnostics } from "@/platform/pythonDiagnostics";
 import { onLocalDiagnostics } from "@/platform/localDiagnostics";
 import {
   applyProfile,
@@ -74,17 +74,17 @@ const sameProblem = (d: Diagnostic) =>
  * Build and the tsc watcher report is listed once.
  */
 export function fileDiagnostics(map: ProblemsMap, path: string): readonly Diagnostic[] {
-  return mergedSources(map.get(path));
+  return mergedSources(path, map.get(path));
 }
 
-function mergedSources(sources: FileDiagnostics | undefined): readonly Diagnostic[] {
+function mergedSources(path: string, sources: FileDiagnostics | undefined): readonly Diagnostic[] {
   if (!sources) return [];
   let items = merged.get(sources);
   if (!items) {
     // Build's tsc step and the tsc watcher (Problems › TypeScript Project Errors) print the same errors.
     const build = sources.get("build");
     const built = build && sources.has("tsc") ? new Set(build.map(sameProblem)) : null;
-    items = [...sources]
+    items = [...pythonDiagnostics(path, sources)]
       .flatMap(([source, list]) => (built && source === "tsc" ? list.filter((d) => !built.has(sameProblem(d))) : list))
       .sort(
         (a, b) =>
@@ -166,7 +166,7 @@ export function countSeverities(diags: Iterable<Diagnostic>): SeverityCounts {
 
 export function projectCounts(map: ProblemsMap): SeverityCounts {
   const c: SeverityCounts = { error: 0, warning: 0, info: 0, hint: 0 };
-  for (const sources of map.values()) for (const d of mergedSources(sources)) c[d.severity]++;
+  for (const [path, sources] of map) for (const d of mergedSources(path, sources)) c[d.severity]++;
   return c;
 }
 
@@ -261,12 +261,12 @@ export function applyDiagnosticsEvent(path: string, source: string, items: reado
   if (isLibraryPath(path)) items = [];
   useProblems.setState((s) => {
     // The file's sources map is replaced, not changed, so this is the list before the event.
-    const before = mergedSources(s.map.get(path));
+    const before = mergedSources(path, s.map.get(path));
     const raw = applyTo(s.raw, path, source, items);
     if (!raw) return s;
     const map = applyTo(s.map, path, source, applyProfile(inspectionProfile(), source, items));
     if (!map) return { raw };
-    return { raw, map, counts: recount(s.counts, before, mergedSources(map.get(path))) };
+    return { raw, map, counts: recount(s.counts, before, mergedSources(path, map.get(path))) };
   });
 }
 
@@ -275,9 +275,21 @@ export function clearProblems() {
 }
 
 export function installProblemsEvents(): () => void {
-  const off = onIdeEvent("diagnostics", (e) => applyDiagnosticsEvent(e.path, e.source, e.items));
   // Typo, file references, SQL: inspections the editor runs itself.
   const offLocal = onLocalDiagnostics(applyDiagnosticsEvent);
+  const off = onEditorDiagnostics(
+    (e) => applyDiagnosticsEvent(e.path, e.source, e.items),
+    (path) =>
+      useProblems.setState((s) => {
+        const sources = s.map.get(path);
+        if (!sources) return s;
+        const before = merged.get(sources) ?? [];
+        const next = new Map(sources);
+        s.map.data.set(path, next);
+        return { map: new ProblemsSnapshot(s.map.data), counts: recount(s.counts, before, mergedSources(path, next)) };
+      }),
+    (path) => useProblems.getState().map.get(path),
+  );
   const offProfile = subscribeInspectionProfile(() =>
     useProblems.setState((s) => {
       const map = new ProblemsSnapshot(profiledProblems(s.raw, inspectionProfile()));

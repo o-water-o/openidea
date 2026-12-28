@@ -156,12 +156,12 @@ fn everything_missing_on_an_empty_system() {
     let ty = find(&list, "ty");
     assert_eq!(ty.status, ToolStatus::Missing);
     assert_eq!(ty.command, "ty");
-    assert_eq!(ty.install_method.as_deref(), Some("pip (virtualenv)"));
+    assert_eq!(ty.install_method.as_deref(), Some("GitHub release"));
     assert!(ty.languages.iter().any(|language| language == "Python"));
     let pyrefly = find(&list, "pyrefly");
     assert_eq!(pyrefly.status, ToolStatus::Missing);
     assert_eq!(pyrefly.command, "pyrefly");
-    assert_eq!(pyrefly.install_method.as_deref(), Some("pip (virtualenv)"));
+    assert_eq!(pyrefly.install_method.as_deref(), Some("GitHub release"));
     assert!(pyrefly.languages.iter().any(|language| language == "Python"));
     let angular = find(&list, "angular-language-server");
     assert_eq!(angular.command, "ngserver");
@@ -192,7 +192,7 @@ fn interchangeable_servers_list_their_alternatives() {
     let env = Env::new();
     env.script(&env.sys, "curl", "exit 1");
     let list = env.tools().list(&langs());
-    let python = ["basedpyright", "pyright", "ty", "pyrefly"];
+    let python = ["ty", "basedpyright", "pyright", "pyrefly"];
     for name in python {
         assert_eq!(find(&list, name).alternatives, python);
     }
@@ -230,7 +230,7 @@ fn python_servers_name_uv_when_it_makes_the_virtualenv() {
     let env = Env::new();
     env.script(&env.sys, "uv", "exit 0");
     let list = env.tools().list(&langs());
-    for name in ["basedpyright", "ty", "ruff"] {
+    for name in ["basedpyright", "pylsp"] {
         let tool = find(&list, name);
         assert_eq!(tool.install_method.as_deref(), Some("uv (virtualenv)"), "{name}");
         assert!(tool.can_install, "{name}: uv alone is enough");
@@ -390,6 +390,28 @@ fn second_install_joins_the_running_one() {
     }
 }
 
+#[test]
+fn joined_install_reports_the_joining_projects_executable() {
+    let env = Env::new();
+    let managed = env.root.join("ty/bin");
+    env.script(&env.sys, "curl", "exit 1");
+    env.script(&env.sys, "ty", "echo 1.0");
+    env.script(&managed, "ty", "echo 2.0");
+    let tools = env.tools();
+    let slot = install_slot("ty", &CancellationToken::new()).ok().unwrap();
+    slot.finish(Ok(()));
+    let joining = tools
+        .clone()
+        .with_custom_paths([("ty".into(), tools.exe_in(&env.sys, "ty").unwrap())].into())
+        .with_before_replace(|_, _| panic!("a joiner must not replace the installation"));
+    let result = joining.install("ty", &[], &CancellationToken::new(), &|_| {});
+    release_install_slot("ty", &slot);
+    let info = result.unwrap();
+    assert_eq!(info.path, tools.exe_in(&env.sys, "ty").map(Into::into));
+    assert_eq!(info.status, ToolStatus::Custom);
+    assert!(info.can_uninstall);
+}
+
 /// A late caller gets the finished result without waiting.
 #[test]
 fn install_joined_after_it_finished_returns_the_result() {
@@ -397,31 +419,9 @@ fn install_joined_after_it_finished_returns_the_result() {
         Ok(slot) => slot,
         Err(_) => panic!("no install is running"),
     };
-    let ok = ToolInfo {
-        name: "marksman".into(),
-        display_name: "Marksman".into(),
-        kind: ToolKind::LanguageServer,
-        command: "marksman".into(),
-        languages: vec![],
-        status: ToolStatus::Installed,
-        path: None,
-        version: Some("1.0".into()),
-        install_method: None,
-        can_install: true,
-        unavailable_reason: None,
-        can_uninstall: true,
-        install_hint: None,
-        homepage: None,
-        custom_error: None,
-        default_args: vec![],
-        default_initialization_options: None,
-        alternatives: vec![],
-        companion: false,
-    };
     release_install_slot("finished-test-slot", &slot);
-    slot.finish(Ok(ok));
-    let info = join_install(&slot, &CancellationToken::new(), &|_| {}).unwrap();
-    assert_eq!(info.version.as_deref(), Some("1.0"));
+    slot.finish(Ok(()));
+    join_install(&slot, &CancellationToken::new(), &|_| {}).unwrap();
 }
 
 /// A slow joiner emit must not be dropped when its 256-slot queue fills; it still needs the result.
@@ -430,27 +430,6 @@ fn joined_install_survives_a_full_event_queue() {
     let slot = match install_slot("full-queue-join-slot", &CancellationToken::new()) {
         Ok(slot) => slot,
         Err(_) => panic!("no install is running"),
-    };
-    let ok = ToolInfo {
-        name: "test-tool".into(),
-        display_name: "Test Tool".into(),
-        kind: ToolKind::LanguageServer,
-        command: "test-tool".into(),
-        languages: vec![],
-        status: ToolStatus::Installed,
-        path: None,
-        version: Some("2.0".into()),
-        install_method: None,
-        can_install: true,
-        unavailable_reason: None,
-        can_uninstall: true,
-        install_hint: None,
-        homepage: None,
-        custom_error: None,
-        default_args: vec![],
-        default_initialization_options: None,
-        alternatives: vec![],
-        companion: false,
     };
     // Subscribe before the flood: broadcasting first can finish 1_000 sends before the joiner
     // is on `listeners`, and the old drop-on-full bug never runs.
@@ -478,9 +457,8 @@ fn joined_install_survives_a_full_event_queue() {
     // mistake Disconnected for finish while `result` is still empty.
     std::thread::sleep(Duration::from_millis(500));
     release_install_slot("full-queue-join-slot", &slot);
-    slot.finish(Ok(ok));
-    let info = joiner.join().unwrap().unwrap();
-    assert_eq!(info.version.as_deref(), Some("2.0"));
+    slot.finish(Ok(()));
+    joiner.join().unwrap().unwrap();
     match install_slot("full-queue-join-slot", &CancellationToken::new()) {
         Ok(fresh) => release_install_slot("full-queue-join-slot", &fresh),
         Err(_) => panic!("the finished install still holds its slot"),
@@ -493,27 +471,6 @@ fn joined_install_gets_the_result_when_finish_races_a_full_queue() {
     let slot = match install_slot("full-queue-finish-slot", &CancellationToken::new()) {
         Ok(slot) => slot,
         Err(_) => panic!("no install is running"),
-    };
-    let ok = ToolInfo {
-        name: "test-tool".into(),
-        display_name: "Test Tool".into(),
-        kind: ToolKind::LanguageServer,
-        command: "test-tool".into(),
-        languages: vec![],
-        status: ToolStatus::Installed,
-        path: None,
-        version: Some("3.0".into()),
-        install_method: None,
-        can_install: true,
-        unavailable_reason: None,
-        can_uninstall: true,
-        install_hint: None,
-        homepage: None,
-        custom_error: None,
-        default_args: vec![],
-        default_initialization_options: None,
-        alternatives: vec![],
-        companion: false,
     };
     let joiner = {
         let slot = slot.clone();
@@ -536,9 +493,8 @@ fn joined_install_gets_the_result_when_finish_races_a_full_queue() {
         slot.broadcast(InstallEvent::Line { text: format!("line {i}") });
     }
     release_install_slot("full-queue-finish-slot", &slot);
-    slot.finish(Ok(ok));
-    let info = joiner.join().unwrap().expect("joiner hung or lost the finish result");
-    assert_eq!(info.version.as_deref(), Some("3.0"));
+    slot.finish(Ok(()));
+    joiner.join().unwrap().expect("joiner hung or lost the finish result");
     match install_slot("full-queue-finish-slot", &CancellationToken::new()) {
         Ok(fresh) => release_install_slot("full-queue-finish-slot", &fresh),
         Err(_) => panic!("the finished install still holds its slot"),
@@ -1097,6 +1053,184 @@ fn installed_bundle_is_detected_and_resolvable() {
     let app_data = env.root.parent().unwrap();
     assert_eq!(managed_bundle(app_data, "java-debug"), Some(bin.join("com.microsoft.java.debug.plugin.jar")));
     assert_eq!(managed_bundle(app_data, "jdtls"), None, "not a bundle");
+}
+
+#[test]
+fn native_python_servers_use_platform_releases_without_python_or_uv() {
+    use platform::Arch::{Arm64, X64};
+    let env = Env::new();
+    env.script(&env.sys, "curl", "exit 1");
+    let tools = env.tools();
+    for name in ["ty", "ruff", "pyrefly"] {
+        let tool = tools.info(name, &[]).unwrap();
+        assert_eq!(tool.install_method.as_deref(), Some("GitHub release"));
+        assert!(tool.can_install, "{name} only needs curl");
+        let spec = registry::find(name).unwrap();
+        for (os, arch, astral, pyrefly) in [
+            (Os::Linux, X64, "x86_64-unknown-linux-gnu.tar.gz", "linux-x86_64.tar.gz"),
+            (Os::Linux, Arm64, "aarch64-unknown-linux-gnu.tar.gz", "linux-arm64.tar.gz"),
+            (Os::Mac, X64, "x86_64-apple-darwin.tar.gz", "macos-x86_64.tar.gz"),
+            (Os::Mac, Arm64, "aarch64-apple-darwin.tar.gz", "macos-arm64.tar.gz"),
+            (Os::Windows, X64, "x86_64-pc-windows-msvc.zip", "windows-x86_64.zip"),
+            (Os::Windows, Arm64, "aarch64-pc-windows-msvc.zip", "windows-arm64.zip"),
+        ] {
+            let suffix = if name == "pyrefly" { pyrefly } else { astral };
+            let asset = format!("{name}-{suffix}");
+            let checksum = format!("{asset}.sha256");
+            let names = [checksum.as_str(), "source.tar.gz", &asset];
+            assert_eq!(platform::select_asset(&names, spec.asset_rules(), Platform { os, arch }), Some(asset.as_str()));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn native_python_servers_upgrade_old_virtualenvs_without_touching_the_project() {
+    let env = Env::new();
+    let project = env._tmp.path().join("project/.venv/bin");
+    env.script(&project, "curl", "exit 1");
+    fs::write(project.parent().unwrap().join("pyvenv.cfg"), "").unwrap();
+    let cancel = CancellationToken::new();
+    for name in ["ty", "ruff", "pyrefly"] {
+        let spec = registry::find(name).unwrap();
+        let Method::Release { locate, .. } = spec.method else { panic!("expected release") };
+        let dir = env.root.join(name);
+        let legacy = format!("venv/bin/{name}");
+        installed(&env, name, &legacy);
+        env.script(&project, name, "echo project");
+        let tools = env.tools().with_runtime([("python".into(), project.join("python"))].into(), BTreeMap::new());
+        let info = tools.info(name, &[]).unwrap();
+        assert_eq!(info.path, Some(dir.join(&legacy).into()));
+        assert!(info.can_uninstall);
+        assert!(!info.can_install, "never run a downloader from the project venv");
+        assert_eq!(tools.installed_version(spec, spec.method), info.version);
+        let search = std::env::join_paths(bin_dirs_in(&env.root, tools.platform)).unwrap();
+        let resolve = || ide_core::tool_path::find_command(name, &search, &env.root);
+        assert_eq!(resolve(), Some(dir.join(&legacy)));
+
+        let staging = env.root.join(format!(".staging-{name}"));
+        fs::create_dir_all(&staging).unwrap();
+        let release = sources::Download {
+            version: "2.0.0".into(),
+            name: format!("{name}.tar.gz"),
+            url: format!("https://example.invalid/{name}.tar.gz"),
+            size: None,
+            sha256: None,
+            checksum_url: None,
+        };
+        let archive = staging.join(&release.name);
+        let unpack = || tools.unpack_release(spec, &release, &archive, locate, &staging, &cancel, &|_| {});
+        fs::write(&archive, "incomplete").unwrap();
+        assert!(unpack().is_err());
+        assert_old_copy_works(&env, &tools, name, &legacy);
+
+        let gz = flate2::write::GzEncoder::new(fs::File::create(&archive).unwrap(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(gz);
+        let entry = if name == "pyrefly" { name.to_owned() } else { format!("{name}-platform/{name}") };
+        tar.append_path_with_name(project.join(name), entry).unwrap();
+        tar.into_inner().unwrap().finish().unwrap();
+        unpack().unwrap();
+        let exe = dir.join("bin").join(name);
+        assert_eq!(resolve(), Some(exe.clone()), "the PATH computed before the update still works");
+        assert_eq!(fs::read(&exe).unwrap(), fs::read(project.join(name)).unwrap(), "no launcher");
+        assert_eq!(tools.info(name, &[]).unwrap().version.as_deref(), Some("2.0.0"));
+        assert!(!dir.join("venv").exists());
+        let stopped = std::sync::Arc::new(Mutex::new(None));
+        let tools = tools.with_before_replace({
+            let stopped = stopped.clone();
+            move |replaced, tool| {
+                assert_eq!(replaced, name);
+                assert!(exe.is_file(), "stop the server before deleting its executable");
+                *stopped.lock() = tool.map(Path::to_owned);
+            }
+        });
+        assert_eq!(tools.uninstall(name, &[]).unwrap().path, Some(project.join(name).into()));
+        assert_eq!(stopped.lock().as_ref(), Some(&dir));
+        assert!(!dir.exists());
+    }
+}
+
+#[test]
+fn python_server_keeps_system_path_order_for_a_regular_interpreter() {
+    let env = Env::new();
+    let other = env._tmp.path().join("other");
+    let search = std::env::join_paths([&env.sys, &other]).unwrap();
+    for name in ["ty", "basedpyright", "pylsp"] {
+        let cmd = registry::find(name).unwrap().commands[0];
+        env.script(&env.sys, cmd, "echo 1.0");
+        env.script(&other, cmd, "echo 2.0");
+        for dir in [&env.sys, &other] {
+            let tools = Tools::with_paths(env.root.clone(), search.clone(), Platform::current())
+                .with_runtime([("python".into(), dir.join("python"))].into(), BTreeMap::new());
+            assert_eq!(tools.info(name, &[]).unwrap().path, tools.exe_in(&env.sys, cmd).map(Into::into), "{name}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn python_server_only_probes_the_selected_executable() {
+    let env = Env::new();
+    let marker = env._tmp.path().join("probed");
+    let project = env._tmp.path().join(".venv/bin");
+    env.script(&project, "ty", &format!("echo unexpected > '{}'", marker.display()));
+    fs::write(project.parent().unwrap().join("pyvenv.cfg"), "").unwrap();
+    env.script(&env.sys, "custom-ty", "echo 2.0");
+    let tools = env
+        .tools()
+        .with_runtime([("python".into(), project.join("python"))].into(), BTreeMap::new())
+        .with_custom_paths([("ty".into(), env.sys.join("custom-ty"))].into());
+    assert_eq!(tools.info("ty", &[]).unwrap().version.as_deref(), Some("2.0"));
+    assert!(!marker.exists(), "the project ty must not run when a custom executable was selected");
+}
+
+#[test]
+fn python_server_uses_its_own_path_without_losing_the_managed_install() {
+    let env = Env::new();
+    let managed = env.root.join("ty/bin");
+    env.script(&managed, "ty", "echo 1.0");
+    env.script(&env.sys, "ty", "echo 2.0");
+    let tools = env.tools().with_work_dir(Some(env._tmp.path().into()));
+    let mut languages = langs();
+    let ty = languages.iter_mut().flat_map(|l| &mut l.language_servers).find(|s| s.name == "ty").unwrap();
+    ty.env.insert("PATH".into(), "sysbin".into());
+    let info = tools.info("ty", &languages).unwrap();
+    assert_eq!(info.path, tools.exe_in(&env.sys, "ty").map(Into::into));
+    assert_eq!(info.version.as_deref(), Some("2.0"));
+    assert!(info.can_uninstall);
+
+    let explicit = tools.exe_in(&managed, "ty").unwrap();
+    let custom = tools.clone().with_custom_paths([("ty".to_owned(), explicit.clone())].into());
+    assert_eq!(custom.info("ty", &languages).unwrap().path, Some(explicit.into()));
+    fs::remove_dir_all(&env.sys).unwrap();
+    let missing = tools.info("ty", &languages).unwrap();
+    assert_eq!(missing.status, ToolStatus::Missing);
+    assert_eq!(missing.path, None);
+    assert!(missing.can_uninstall);
+}
+
+#[test]
+fn python_servers_prefer_shared_tools_to_the_interpreter_environment() {
+    let env = Env::new();
+    let bin = env._tmp.path().join(".venv").join(if cfg!(windows) { "Scripts" } else { "bin" });
+    fs::create_dir_all(&bin).unwrap();
+    fs::write(bin.parent().unwrap().join("pyvenv.cfg"), "").unwrap();
+    let tools = env.tools().with_runtime(BTreeMap::from([("python".into(), bin.join("python"))]), BTreeMap::new());
+    for name in ["ty", "ruff", "pyrefly", "basedpyright", "pylsp", "pyright", "djlsp"] {
+        let spec = registry::find(name).unwrap();
+        let cmd = spec.commands[0];
+        let path = |dir: &Path| tools.exe_in(dir, cmd).unwrap();
+        let info = || tools.info(name, &[]).unwrap();
+        env.script(&bin, cmd, "echo 1.0");
+        assert_eq!(info().path, Some(path(&bin).into()), "{name} falls back to the project");
+        env.script(&env.sys, cmd, "echo 2.0");
+        assert_eq!(info().path, Some(path(&env.sys).into()), "{name} on PATH");
+        let managed = managed_bin_dirs(&env.root, spec, tools.platform).next().unwrap();
+        env.script(&managed, cmd, "echo 3.0");
+        assert_eq!(info().path, Some(path(&managed).into()), "{name} managed");
+        let custom = tools.clone().with_custom_paths([(cmd.to_owned(), path(&bin))].into());
+        assert_eq!(custom.info(name, &[]).unwrap().path, Some(path(&bin).into()), "{name} explicit");
+    }
 }
 
 #[cfg(unix)]
@@ -1701,7 +1835,7 @@ exit 1
     assert!(fs::read_to_string(pip_log).unwrap().contains("-m pip install"));
     let log = env._tmp.path().join("uv.log");
     env.script(&env.sys, "uv", &format!("echo \"$@\" >> '{}'; exit 1", log.display()));
-    let _ = tools.install("ruff", &langs(), &CancellationToken::new(), &|_| {});
+    let _ = tools.install("pylsp", &langs(), &CancellationToken::new(), &|_| {});
     let args = fs::read_to_string(log).unwrap();
     assert!(args.contains(&format!("--python {}", sdk.join("python3.14").display())), "{args}");
 }
@@ -2399,7 +2533,7 @@ fn a_failed_reinstall_keeps_the_old_copy() {
         ("csharp-ls", "bin/csharp-ls", |env| {
             dotnet_with_nuget(env, "6.0.300", FAKE_TOOL_INSTALL);
         }),
-        ("ty", "venv/bin/ty", |env| {
+        ("basedpyright", "venv/bin/basedpyright-langserver", |env| {
             env.script(&env.sys, "uv", r#"[ "$1" = venv ] && { /bin/mkdir -p "$2/bin"; exit 0; }; exit 1"#)
         }),
         ("debugpy", "lib/debugpy/__init__.py", |env| {

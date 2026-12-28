@@ -73,6 +73,7 @@ fn server_config() -> LanguageServerConfig {
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
+        command_fallback_dir: None,
         launch_error: None,
         tsserver_project: false,
         tsserver_project_extras: Default::default(),

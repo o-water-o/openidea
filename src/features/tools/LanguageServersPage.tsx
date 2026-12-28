@@ -79,6 +79,8 @@ const OTHER = "Other Tools";
 export interface LanguageEntry {
   name: string;
   tools: ToolInfo[];
+  serverGroups: ToolInfo[][];
+  preferred?: ToolInfo;
   /** Tools to install so the language works: a server when none is available, likewise a debugger. */
   missing: ToolInfo[];
   state: "ready" | "partial" | "none";
@@ -90,16 +92,24 @@ function firstToInstall(tools: readonly ToolInfo[]): ToolInfo | undefined {
   return tools.find((t) => t.canInstall) ?? tools[0];
 }
 
-function languageEntry(name: string, tools: ToolInfo[]): LanguageEntry {
+function languageEntry(name: string, tools: ToolInfo[], settings: Record<string, ServerEntry>): LanguageEntry {
   const servers = tools.filter((t) => t.kind === "languageServer");
-  // When there is a primary server with fallbacks for this language, an additional
-  // server (e.g. Ruff) does not satisfy that chain. Require >1 chain member in this
-  // language so a shared server's alternatives from another language do not drop
-  // this language's standalone primary server (e.g. YAML + phpantom, CSS + vtsls).
-  const serverNames = new Set(servers.map((t) => t.name));
-  const alternatives = servers.filter((t) => t.alternatives.filter((a) => serverNames.has(a)).length > 1);
+  // A shared server can belong to different groups in different languages. Use the
+  // complete chains for this language, in declaration order, for setup and selection.
+  const byName = new Map(servers.map((t) => [t.name, t]));
+  const groups = new Map<string, ToolInfo[]>();
+  for (const { alternatives } of servers) {
+    if (alternatives.length < 2 || !alternatives.every((n) => byName.has(n))) continue;
+    groups.set(
+      alternatives.join("\n"),
+      alternatives.map((n) => byName.get(n)!),
+    );
+  }
+  const serverGroups = [...groups.values()];
+  const enabled = serverGroups.flat().filter((t) => settings[t.name]?.enabled !== false);
+  const preferred = enabled.find(available) ?? firstToInstall(enabled);
   const required = name === "Vue" ? servers.filter((t) => VUE_HYBRID_SERVERS.has(t.name)) : [];
-  const primaryServers = required.length ? required : alternatives.length ? alternatives : servers;
+  const primaryServers = required.length ? required : serverGroups.length ? enabled : servers;
   const debuggers = tools.filter((t) => t.kind === "debugger");
   const noServer = primaryServers.length > 0 && !primaryServers.some(available);
   const noDebugger = debuggers.length > 0 && !debuggers.some(available);
@@ -109,7 +119,7 @@ function languageEntry(name: string, tools: ToolInfo[]): LanguageEntry {
     noDebugger && firstToInstall(debuggers),
   ].filter((t): t is ToolInfo => !!t);
   const state = !missing.length ? "ready" : noServer && (noDebugger || !debuggers.length) ? "none" : "partial";
-  return { name, tools, missing, state };
+  return { name, tools, serverGroups, preferred, missing, state };
 }
 
 /** Search tie order: popular languages first, then the alphabetical order of the list. */
@@ -151,7 +161,11 @@ function popularity(name: string): number {
 }
 
 /** One entry per language the tools serve, in name order; tools serving none come last. */
-export function groupByLanguage(tools: readonly ToolInfo[], locale?: string): LanguageEntry[] {
+export function groupByLanguage(
+  tools: readonly ToolInfo[],
+  locale?: string,
+  settings: Record<string, ServerEntry> = {},
+): LanguageEntry[] {
   const byName = new Map<string, ToolInfo[]>();
   for (const t of tools)
     for (const lang of t.languages.length ? t.languages : [OTHER]) {
@@ -161,7 +175,7 @@ export function groupByLanguage(tools: readonly ToolInfo[], locale?: string): La
     }
   return [...byName]
     .sort(([a], [b]) => (a === OTHER ? 1 : b === OTHER ? -1 : a.localeCompare(b, locale)))
-    .map(([name, list]) => languageEntry(name, list));
+    .map(([name, list]) => languageEntry(name, list, settings));
 }
 
 /**
@@ -320,13 +334,11 @@ function shortName(t: ToolInfo, languages: readonly string[]): string {
  * runs, or none. The server that will run is tagged.
  */
 function ServerChoice({
-  names,
-  tools,
+  members,
   servers,
   ...table
 }: {
-  names: string[];
-  tools: ToolInfo[];
+  members: ToolInfo[];
   servers: Record<string, ServerEntry>;
   selected: string | null;
   pending: ReadonlySet<string>;
@@ -335,7 +347,7 @@ function ServerChoice({
 }) {
   const form = useSettingsForm();
   const group = useId();
-  const members = names.map((n) => tools.find((t) => t.name === n)).filter((t): t is ToolInfo => !!t);
+  const names = members.map((t) => t.name);
   const common = members.reduce<string[]>(
     (acc, t) => acc.filter((l) => t.languages.includes(l)),
     members[0]!.languages,
@@ -559,7 +571,8 @@ function LanguageDetails({
   const installable = language.missing.filter((t) => t.canInstall && !jobs[t.name]);
   const count = installable.length;
   const disabled = (t: ToolInfo) => servers[t.name]?.enabled === false;
-  const selected = language.tools.find((t) => t.name === selectedTool) ?? language.tools[0] ?? null;
+  const selected =
+    language.tools.find((t) => t.name === selectedTool) ?? language.preferred ?? language.tools[0] ?? null;
   const pane = useRef<HTMLDivElement>(null);
   // The tool's row is already listed; its details open under its table.
   const reveal = (name: string) => {
@@ -601,27 +614,14 @@ function LanguageDetails({
       {KINDS.map(([kind, title]) => {
         const tools = language.tools.filter((t) => t.kind === kind);
         if (!tools.length) return null;
-        // Interchangeable servers form a radio group each; the rest run alongside them.
-        // A group belongs to this language when all of its servers serve it (kmp-lsp is in
-        // the Java group and the Kotlin one).
-        const names = new Set(tools.map((t) => t.name));
-        const groups =
-          kind === "languageServer"
-            ? [
-                ...new Map(
-                  tools
-                    .filter((t) => t.alternatives.length > 1 && t.alternatives.every((n) => names.has(n)))
-                    .map((t) => [t.alternatives.join("\n"), t.alternatives]),
-                ).values(),
-              ]
-            : [];
+        const groups = kind === "languageServer" ? language.serverGroups : [];
         const grouped = new Set(groups.flat());
-        const rest = tools.filter((t) => !grouped.has(t.name));
+        const rest = tools.filter((t) => !grouped.has(t));
         const toggles = kind === "languageServer";
         return (
           <Section key={kind} title={title}>
             {groups.map((g) => (
-              <ServerChoice key={g.join("\n")} names={g} tools={tools} servers={servers} {...table} />
+              <ServerChoice key={g[0]!.name} members={g} servers={servers} {...table} />
             ))}
             {rest.length > 0 && (
               <div className={styles.group}>
@@ -709,7 +709,10 @@ export function LanguageServersPage() {
   }, [tools, servers, applied, known]);
 
   const locale = useI18n((s) => s.locale);
-  const languages = useMemo(() => groupByLanguage(all, LOCALES[resolveLocale(locale)].tag), [all, locale]);
+  const languages = useMemo(
+    () => groupByLanguage(all, LOCALES[resolveLocale(locale)].tag, servers),
+    [all, locale, servers],
+  );
   const shown = useMemo(() => filterLanguages(languages, query, needsSetup), [languages, query, needsSetup]);
   // A tool picked outside the list (a server just added) brings its language along.
   const current = shown.find((l) => l.name === selectedLanguage);

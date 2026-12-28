@@ -24,6 +24,7 @@ const ROSLYN_TIMEOUT: Duration = Duration::from_secs(300);
 const RETRIES: u32 = 20;
 
 struct PullTarget {
+    doc: DocId,
     server: Arc<Server>,
     run: Running,
     path: PathBuf,
@@ -58,7 +59,13 @@ impl LspManager {
                     (a.opened_gen == Some(run.generation)
                         && provides_pull(&run)
                         && !a.server.roslyn_loading_workspace(&run))
-                    .then(|| PullTarget { server: a.server.clone(), run, path: d.path.clone(), uri: d.uri.clone() })
+                    .then(|| PullTarget {
+                        doc,
+                        server: a.server.clone(),
+                        run,
+                        path: d.path.clone(),
+                        uri: d.uri.clone(),
+                    })
                 })
                 .collect()
         };
@@ -238,13 +245,6 @@ impl LspManager {
                     return;
                 }
             };
-            // A newer pull, a closed file or a restarted server makes this report stale.
-            if !t.server.is_latest_pull(&t.path, pull)
-                || t.server.running().is_none_or(|r| r.generation != t.run.generation)
-                || !self.docs.lock().values().any(|d| d.path == t.path)
-            {
-                return;
-            }
             let result_id = report.get("resultId").and_then(Value::as_str).map(str::to_owned);
             let items = match report.get("kind").and_then(Value::as_str) {
                 Some("unchanged") => None,
@@ -254,9 +254,20 @@ impl LspManager {
                         report.get("items").cloned().unwrap_or(json!([])),
                     );
                     self.drop_blade_markup_checks(&t.server.name, &t.path, &mut items);
+                    if t.server.name == "ty" {
+                        let Some(text) = self.docs.lock().get(&t.doc).map(|d| d.text.clone()) else { return };
+                        crate::ty::check_defaults(&t.server, &t.run, &text, &mut items, &cancel, timeout).await;
+                    }
                     Some(items)
                 }
             };
+            // A newer pull, a closed file or a restarted server makes this report stale.
+            if !t.server.is_latest_pull(&t.path, pull)
+                || t.server.running().is_none_or(|r| r.generation != t.run.generation)
+                || self.docs.lock().get(&t.doc).is_none_or(|d| d.path != t.path)
+            {
+                return;
+            }
             let shown = t.server.set_pulled(t.path.clone(), result_id, items);
             let enc = t.run.caps.read().encoding;
             self.emit_diagnostics(&t.server, t.path, shown, enc);

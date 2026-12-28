@@ -271,9 +271,6 @@ export function installTool(name: string, opts: { notificationKey?: string } = {
       endJob(name, null);
       // Standalone Settings has no status bar. Remove the update from the cache other windows read.
       forgetToolUpdates([name]);
-      void toolsBackend()
-        .restartServers(name)
-        .catch(() => {});
       notifications().notify({
         group: "tools",
         level: "info",
@@ -368,11 +365,6 @@ export async function installDownloadedToolUpdates(): Promise<ToolUpdate[]> {
   if (!installed.length) return [];
   await refreshTools();
   forgetToolUpdates(installed.map((u) => u.name));
-  for (const u of installed) {
-    void toolsBackend()
-      .restartServers(u.name)
-      .catch(() => {});
-  }
   notifications().notify({
     group: "tools",
     level: "info",

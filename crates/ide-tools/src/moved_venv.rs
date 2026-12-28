@@ -99,9 +99,11 @@ mod tests {
         // Copied from another data directory that is gone.
         venv_created_at(&tools, "basedpyright", &tmp.path().join("old/tools/basedpyright/venv"));
         // Copied, the original still in place.
-        let old_ruff = tmp.path().join("old-kept/tools/ruff/venv");
-        std::fs::create_dir_all(&old_ruff).unwrap();
-        venv_created_at(&tools, "ruff", &old_ruff);
+        let old_black = tmp.path().join("old-kept/tools/black/venv");
+        std::fs::create_dir_all(&old_black).unwrap();
+        venv_created_at(&tools, "black", &old_black);
+        // Older Ruff installs contain a standalone binary, independent of the Python launcher.
+        venv_created_at(&tools, "ruff", &tmp.path().join("old/tools/ruff/venv"));
         // No activation script to tell.
         std::fs::create_dir_all(tools.join("pyrefly").join("venv")).unwrap();
         // Not a virtual-environment tool.
@@ -111,7 +113,8 @@ mod tests {
 
         assert!(tools.join("ty").exists());
         assert!(!tools.join("basedpyright").exists());
-        assert!(!tools.join("ruff").exists());
+        assert!(!tools.join("black").exists());
+        assert!(tools.join("ruff").exists());
         assert!(tools.join("pyrefly").exists());
         assert!(tools.join("gopls").exists());
     }

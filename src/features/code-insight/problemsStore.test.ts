@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Diagnostic } from "@/bindings";
 import { setLibraryRoots } from "@/editor/api";
+import { emitLocalIdeEvent } from "@/platform/ipc";
+import { openPythonCheck } from "@/platform/pythonDiagnostics";
 import { useProject } from "@/platform/project";
 import {
   applyDiagnosticsEvent,
@@ -28,6 +30,65 @@ const d = (line: number, severity: Diagnostic["severity"] = "error", source: str
 });
 
 describe("mergeDiagnostics", () => {
+  it("applies a pending Python correction when the last view closes before idle", () => {
+    clearProblems();
+    const stop = installProblemsEvents();
+    const path = "/p/close.py";
+    const first = openPythonCheck(path);
+    const second = openPythonCheck(path);
+    const publish = (items: Diagnostic[]) => emitLocalIdeEvent({ type: "diagnostics", path, source: "ty", items });
+    try {
+      publish([d(0)]);
+      first.edit(1);
+      publish([]);
+      first.close();
+      expect(useProblems.getState().counts.error).toBe(1);
+      second.close();
+      expect(useProblems.getState().counts.error).toBe(0);
+      expect(useProblems.getState().raw.has(path)).toBe(false);
+    } finally {
+      stop();
+      clearProblems();
+    }
+  });
+
+  it("keeps counts and the visible list in sync while a Python line is being edited", () => {
+    clearProblems();
+    const stop = installProblemsEvents();
+    const path = "/p/main.py";
+    const check = openPythonCheck(path);
+    const missing = { ...d(1), code: "unresolved-reference" };
+    const stable = { ...d(0), code: "invalid-assignment" };
+    const expectLines = (lines: number[]) => {
+      const { map, counts } = useProblems.getState();
+      expect(counts.error).toBe(lines.length);
+      expect(projectCounts(map)).toEqual(counts);
+      expect(fileDiagnostics(map, path).map((item) => item.range.start.line)).toEqual(lines);
+    };
+    try {
+      applyDiagnosticsEvent(path, "ty", [stable, missing]);
+      expectLines([0, 1]);
+      const unchanged = useProblems.getState().map;
+      check.edit(4);
+      expect(useProblems.getState().map).toBe(unchanged);
+      check.edit(1);
+      expectLines([0]);
+      applyDiagnosticsEvent(path, "ty", [stable, { ...missing, message: "partial name" }]);
+      applyDiagnosticsEvent(path, "ruff", [{ ...missing, code: "F821" }]);
+      expectLines([0]);
+      check.finish();
+      expectLines([0, 1]);
+      applyDiagnosticsEvent(path, "ty", [stable]);
+      expectLines([0, 1]);
+      applyDiagnosticsEvent(path, "ruff", []);
+      expectLines([0]);
+    } finally {
+      check.close();
+      stop();
+      clearProblems();
+    }
+  });
+
   it("replaces per (file, source) and keeps other sources", () => {
     let map = mergeDiagnostics(new Map(), "/a", "ra", [d(3), d(1)]);
     map = mergeDiagnostics(map, "/a", "clippy", [d(2, "warning")]);
@@ -38,6 +99,14 @@ describe("mergeDiagnostics", () => {
     ]);
     map = mergeDiagnostics(map, "/a", "ra", [d(5, "info")]);
     expect(fileDiagnostics(map, "/a").map((x) => x.range.start.line)).toEqual([2, 5]);
+  });
+
+  it("counts a shared syntax error once while retaining other Ruff problems", () => {
+    const syntax = { ...d(1), code: "invalid-syntax" };
+    let map = mergeDiagnostics(new Map(), "/a.py", "ty", [syntax]);
+    map = mergeDiagnostics(map, "/a.py", "ruff", [syntax, { ...syntax, message: "different" }, d(2, "warning")]);
+    expect(fileDiagnostics(map, "/a.py").map((item) => item.source)).toEqual(["ty", "ruff", "ruff"]);
+    expect(countSeverities(fileDiagnostics(map, "/a.py")).error).toBe(2);
   });
 
   it("drops files whose sources are all empty and is a no-op for unknown clears", () => {

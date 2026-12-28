@@ -1,39 +1,49 @@
 ---
 title: "Python"
-description: "Python code intelligence with basedpyright and Ruff, interpreter and virtualenv detection, pytest and Django runs, and debugging with debugpy."
+description: "Python code intelligence with ty and Ruff, interpreter and virtualenv detection, pytest and Django runs, and debugging with debugpy."
 ---
 
-OpenIDEA edits Python through a type-checking language server (basedpyright by default) and, in projects configured for Ruff, the Ruff server next to it. The IDE finds your interpreters and virtualenvs, runs scripts, pytest and Django tests with the project interpreter, and debugs them with debugpy. For other languages, see the [support matrix](/en/languages/index).
+OpenIDEA edits Python through a type-checking language server (ty by default) and, in projects configured for Ruff, the Ruff server next to it. The IDE finds your interpreters and virtualenvs, runs scripts, pytest and Django tests with the project interpreter, and debugs them with debugpy. For other languages, see the [support matrix](/en/languages/index).
+
+## Completion and syntax checks
+
+As you type, the editor offers Python keywords and names in scope from the current file. The language server adds members, type information, documentation and import edits as they arrive. You can keep typing or select a local suggestion while the server starts.
+
+OpenIDEA uses Ruff’s Python parser for syntax checks, including when no server is installed. The editor checks the file when you open it and after a short pause in typing. The editor hides diagnostics on the lines you’re changing until that check finishes. For example, a missing indentation error stays hidden while you type the body of an `if` statement. Errors on other lines stay visible. The type checker handles types, unresolved names and Python version compatibility. The optional Ruff server provides lint rules and fixes.
 
 ## Language server
 
 Python files (`.py`, `.pyi`, `.pyw`, `SConstruct`, `SConscript` and files with a `python` shebang) are served by one type checker at a time, plus Ruff:
 
-| Server       | Role                                                                           | Installed with               |
-| ------------ | ------------------------------------------------------------------------------ | ---------------------------- |
-| basedpyright | Default type checker: completion, navigation, hover, diagnostics, refactorings | pip, in a private virtualenv |
-| Pyright      | Used only while basedpyright is not installed                                  | npm                          |
-| ty           | Used only while neither of the above is installed                              | pip, in a private virtualenv |
-| Pyrefly      | Used only while none of the above is installed                                 | pip, in a private virtualenv |
-| Ruff         | Lint, format, organize imports, fix all                                        | pip, in a private virtualenv |
+| Server       | Role                                                                   | Installed with              |
+| ------------ | ---------------------------------------------------------------------- | --------------------------- |
+| ty           | Default for completion, navigation, hover, diagnostics and refactoring | Native executable           |
+| basedpyright | Used when ty is unavailable                                            | uv or pip in a private venv |
+| Pyright      | Used when ty and basedpyright are unavailable                          | npm                         |
+| Pyrefly      | Used when all three above are unavailable                              | Native executable           |
+| Ruff         | Lint, format, organize imports, fix all                                | Native executable           |
 
 basedpyright starts in its `standard` type-checking mode instead of its own stricter default. A `[tool.basedpyright]` section in `pyproject.toml` or a `pyrightconfig.json` in the project still wins.
 
-Ruff starts only for files below a Ruff configuration: a `ruff.toml`, a `.ruff.toml`, or a `pyproject.toml` that contains a `[tool.ruff]` table. basedpyright has no formatter, so formatting comes from Ruff.
+Ruff starts only for files below a Ruff configuration: a `ruff.toml`, a `.ruff.toml`, or a `pyproject.toml` that contains a `[tool.ruff]` table. Ruff also provides formatting.
 
-Moving or renaming a module or package in the Project view with **Search for references** on updates the `import` and `from … import` statements that refer to it, relative imports included, in the same preview as the move. basedpyright has no file-move support, so the IDE finds these imports itself from the syntax tree. When a rename changes the name an import binds, the import keeps it as an alias: `from pkg import models` becomes `from pkg import domain as models`. Module names in strings (`importlib.import_module("pkg.models")`, `mock.patch("pkg.models.Task")`) are not updated.
+Moving or renaming a module or package in the Project view with **Search for references** on updates the `import` and `from … import` statements that refer to it, relative imports included, in the same preview as the move. If the server does not support file moves, the IDE finds these imports in the syntax tree. When a rename changes the name an import binds, the import keeps it as an alias: `from pkg import models` becomes `from pkg import domain as models`. Module names in strings (`importlib.import_module("pkg.models")`, `mock.patch("pkg.models.Task")`) are not updated.
 
-To pick the type checker yourself, open **Settings › Languages & Frameworks › Language Servers**, select any of the four servers and change **Language server for Python**. **Automatic** uses the first installed one in the order above; you can also choose one server or **None**.
+To pick the type checker yourself, open **Settings › Languages & Frameworks › Language Servers**, select any of the four servers and change **Language server for Python**. **Automatic** uses the first available, enabled server in the order above. You can also choose one server or **None**. Installing ty leaves your explicit choice in place.
+
+When a project declares Python 3.12 as its [target version](https://docs.astral.sh/ty/reference/configuration/#python-version), OpenIDEA supplements ty’s checks for type parameter defaults on `*Ts` and `**P`. Python 3.13 introduced these defaults. Set the target in `ty.toml` or `pyproject.toml`. If only the interpreter determines the version, ty handles version checks on its own.
 
 ## Setup
 
 ### Installing the servers
 
-When you open a Python file and the server is missing, OpenIDEA shows a notification such as **basedpyright is not installed** with an **Install** button. You can also install, reinstall or point to your own executable in **Settings › Languages & Frameworks › Language Servers**.
+When you open a Python file and the server is missing, OpenIDEA shows a notification such as **ty (Python) is not installed** with an **Install** button. You can also install, reinstall or point to your own executable in **Settings › Languages & Frameworks › Language Servers**.
 
-- basedpyright, ty, Pyrefly and Ruff go into a private virtualenv inside the IDE's tools folder. The IDE uses uv when it is on `PATH`, else `python3 -m venv`. Python 3 or uv must be installed.
+- OpenIDEA downloads the native executables for ty, Ruff and Pyrefly from GitHub releases into `tools/<name>/bin`. The installer needs curl. Existing copies in the IDE's private virtualenvs keep working until you update or reinstall them.
+- basedpyright and pylsp-rope each use a private virtualenv in the IDE's tools folder. The IDE uses uv when it is on `PATH`, else `python3 -m venv` and pip.
 - Pyright is installed with npm, so it needs Node.js.
-- Nothing is installed into your project's environment.
+
+Install each server once per host. Projects and interpreters share the installation. OpenIDEA checks your explicit server path first, then its own installation, then `PATH`, and finally the project's virtualenv. Switching interpreters changes the packages available for analysis. It does not install anything in the project.
 
 The tools folder is in the local data directory; see [Data directories and logs](/en/reference/data-directories).
 
@@ -49,19 +59,19 @@ The project interpreter is chosen in this order:
 
 The interpreter list on that page also shows what the IDE detects on the machine: the active `VIRTUAL_ENV`, virtualenvs made by virtualenvwrapper, pipenv and Poetry, Hatch environments, pyenv versions, Pythons installed by uv, mise and asdf installs, conda environments (Miniconda, Anaconda, Miniforge, Mambaforge, micromamba, and every env that `conda env list` shows), and the `python` executables on `PATH`.
 
-The selected interpreter is passed to basedpyright and Pyright (`python.pythonPath`), and its virtualenv is set as `VIRTUAL_ENV` for the language server and for run configurations.
+OpenIDEA supplies the selected interpreter to ty as a workspace hint through `pythonExtension`. An explicit `environment.python` in `ty.toml` takes precedence. ty respects the Python version specified by the project. OpenIDEA passes the interpreter to basedpyright and Pyright through `python.pythonPath`. When the interpreter belongs to a virtualenv, the IDE sets `VIRTUAL_ENV` for language servers and run configurations.
 
 The **Python Interpreter** item in the status bar shows the current interpreter. Click it to switch, or to open **Add New Interpreter…** and **Interpreter Settings…**.
 
 ### Interpreter paths
 
-**Settings › Languages & Frameworks › Python › All Interpreters › Show Paths for Selected Interpreter** lists the interpreter's `sys.path` and lets you add folders outside the project to it, such as a checkout of a shared library. The added folders are saved per interpreter in the IDE settings, so they apply to every project that uses it. basedpyright and Pyright get them as `extraPaths`, runs, debug sessions, tests and the Python Console get them on `PYTHONPATH`, and they are listed under **External Libraries**. At run time they are searched before the interpreter's own entries. A folder that no longer exists is marked as missing and skipped, and so is one that `PYTHONPATH` cannot hold (not absolute, or with its separator in the name). A folder inside the project is not listed under External Libraries, so its files stay editable. The interpreter's own entries cannot be removed, and a Docker or Compose run target has no paths of its own to edit.
+**Settings › Languages & Frameworks › Python › All Interpreters › Show Paths for Selected Interpreter** lists the interpreter's `sys.path` and lets you add folders outside the project to it, such as a checkout of a shared library. The added folders are saved per interpreter in the IDE settings, so they apply to every project that uses it. ty receives these folders and attached dependency roots through `configuration.environment.extra-paths`. basedpyright and Pyright receive them through `extraPaths`. Runs, debug sessions, tests and the Python Console get them on `PYTHONPATH`, and they are listed under **External Libraries**. At run time they are searched before the interpreter's own entries. A folder that no longer exists is marked as missing and skipped, and so is one that `PYTHONPATH` cannot hold (not absolute, or with its separator in the name). A folder inside the project is not listed under External Libraries, so its files stay editable. The interpreter's own entries cannot be removed, and a Docker or Compose run target has no paths of its own to edit.
 
 ### A Docker or Compose run target as the interpreter
 
 When the project's dependencies are installed only in an image, choose a Docker or Docker Compose [run target](/en/guide/remote/containers#docker-and-docker-compose-run-targets) as the interpreter: the interpreter list and the status bar item show those targets next to the local interpreters.
 
-- **Editor.** The IDE runs the target's Python once in a new container (the image's entrypoint and the service's dependencies are skipped) and copies the folders of its `sys.path` outside the standard library and the project, such as `site-packages`, to its cache with `docker cp`. basedpyright and Pyright get the copies as `extraPaths`, with an empty virtualenv the IDE creates as their interpreter, so local packages don't mix in. Without any Python on this machine they get `extraPaths` alone and use their bundled standard library stubs. The copy is shown under **External Libraries**. Stub packages installed in that virtualenv, such as `django-types`, come before the copy, so they apply without changing the image or the project. The virtualenv is shared by the projects whose interpreter is a run target with the same Python version. In a Django project without them, a banner on Python files offers to install `django-types` there.
+- **Editor.** The IDE runs the target's Python once in a new container (the image's entrypoint and the service's dependencies are skipped) and copies the folders of its `sys.path` outside the standard library and the project, such as `site-packages`, to its cache with `docker cp`. ty, basedpyright and Pyright get the copies as additional import paths, with an empty virtualenv the IDE creates as their interpreter, so local packages don't mix in. Without any Python on this machine they get the import paths alone and use their bundled standard library stubs. The copy is shown under **External Libraries**. Stub packages installed in that virtualenv, such as `django-types`, come before the copy, so they apply without changing the image or the project. The virtualenv is shared by the projects whose interpreter is a run target with the same Python version. In a Django project without them, a banner on Python files offers to install `django-types` there.
 - **Rebuilds.** The copy belongs to the image: when the project opens or the interpreter is chosen, a rebuilt image gets a new copy. The refresh button on the packages list copies again.
 - **Run.** Python run configurations without a run target of their own run on that target.
 - **Packages.** The list comes from the copy and is read-only: change the image or its requirements, rebuild it, and copy again. Nothing is installed into the container.
@@ -72,7 +82,7 @@ A `pyrightconfig.json` or a `[tool.basedpyright]` / `[tool.pyright]` section wit
 
 On Windows with WSL, **Add Python Interpreter** has a **WSL** entry: pick the **Distribution** and the **Python interpreter** (the ones found on its `PATH`, in `/usr/bin` and `/usr/local/bin`, pyenv's, and the project's `.venv` / `venv`; another path can be typed). **OK** adds a WSL [run target](/en/guide/remote/ssh#run-a-windows-project-in-wsl) with that Python and makes it the project interpreter.
 
-- **Editor.** The IDE runs that Python once in the distribution to read its `sys.path`. basedpyright and Pyright read those folders in place through `\\wsl.localhost\<distribution>` (nothing is copied), with an empty local virtualenv as their interpreter, as for a Docker target. They are shown under **External Libraries**.
+- **Editor.** The IDE runs that Python once in the distribution to read its `sys.path`. ty, basedpyright and Pyright read those folders in place through `\\wsl.localhost\<distribution>` (nothing is copied), with an empty local virtualenv as their interpreter, as for a Docker target. They are shown under **External Libraries**.
 - **Run.** Python run configurations without a run target of their own run in the distribution.
 - **Packages.** The list is read-only: install packages in WSL, then reload it.
 

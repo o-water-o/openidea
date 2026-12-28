@@ -373,11 +373,11 @@ const semanticPlugin = ViewPlugin.fromClass(
       if (u.docChanged || tree !== this.tree || switched) {
         this.tree = tree;
         this.refresh();
+        const defer = u.state.doc.length > (semantics?.deferSyntaxAbove ?? Infinity);
         const edited =
           switched ||
           semantics?.rangesIn ||
-          semantics?.syntaxRanges ||
-          semantics?.fallbackRanges ||
+          (!defer && (semantics?.syntaxRanges || semantics?.fallbackRanges)) ||
           this.wholeQueued ||
           highlightingLevelOf(u.state) === "none"
             ? null
@@ -398,7 +398,8 @@ const semanticPlugin = ViewPlugin.fromClass(
           this.pendingEdit = true;
           if (!queued) queueMicrotask(() => this.refreshWindows());
         } else if (edited) {
-          // Without parse-tree colours only the server marks an edit changed can go, and only there.
+          // Until the next full pass, an edit invalidates only the marks it touches.
+          if (defer) this.settle();
           const queued = this.edited !== null;
           this.edited = edited;
           if (!queued) queueMicrotask(() => this.checkEdited());
@@ -506,7 +507,7 @@ const semanticPlugin = ViewPlugin.fromClass(
       });
       return ranges.length > MAX_WINDOWS ? null : ranges;
     }
-    /** `refreshSyntax` for a language without parse-tree colours, limited to the edited ranges. */
+    /** Drop edited syntax marks and server tokens whose spelling has changed. */
     checkEdited() {
       const ranges = this.edited;
       this.edited = null;

@@ -10,7 +10,15 @@ ui-mode = "Python"
 tree-sitter = "python"
 
 [[language-servers]]
+name = "ty"
+command = "ty"
+args = ["server"]
+root-markers = ["ty.toml", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile"]
+install-hint = "uv tool install ty (https://github.com/astral-sh/ty/releases)"
+
+[[language-servers]]
 name = "basedpyright"
+fallback = true
 command = "basedpyright-langserver"
 args = ["--stdio"]
 root-markers = ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile", "pyrightconfig.json"]
@@ -26,7 +34,6 @@ autoSearchPaths = true
 
 [[language-servers]]
 name = "pyright"
-# Alternative: used only when the server above is not installed.
 fallback = true
 command = "pyright-langserver"
 args = ["--stdio"]
@@ -38,30 +45,22 @@ install-hint = "npm i -g pyright (or: pip install pyright)"
 autoSearchPaths = true
 
 [[language-servers]]
-name = "ty"
-fallback = true
-command = "ty"
-args = ["server"]
-root-markers = ["ty.toml", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile"]
-install-hint = "uv tool install ty (or: pip install ty)"
-
-[[language-servers]]
 name = "pyrefly"
 fallback = true
 command = "pyrefly"
 args = ["lsp"]
 root-markers = ["pyrefly.toml", "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "Pipfile"]
-install-hint = "uv tool install pyrefly (or: pip install pyrefly)"
+install-hint = "uv tool install pyrefly (https://github.com/pyrefly-org/pyrefly/releases)"
 
 # Lint, format, organize imports and fix all next to the type checker, in
-# projects configured for Ruff (formatting is Ruff's alone: basedpyright has none).
+# projects configured for Ruff.
 [[language-servers]]
 name = "ruff"
 command = "ruff"
 args = ["server"]
 root-markers = ["ruff.toml", ".ruff.toml", "pyproject.toml#tool.ruff"]
 require-root-marker = true
-install-hint = "pip install ruff (or: uv tool install ruff)"
+install-hint = "uv tool install ruff (https://github.com/astral-sh/ruff/releases)"
 
 # Refactorings only (Extract Method / Variable, Inline, Introduce Parameter) from rope,
 # next to the type checker: pylsp's own completion, hover, linting and formatting

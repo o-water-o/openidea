@@ -1,7 +1,7 @@
 /**
  * Settings › Python › Dependencies (PyCharm's "Python Interpreter" page): the
  * project interpreter and its packages (pip / uv pip). The interpreter feeds
- * run configurations, basedpyright / pyright (`python.pythonPath`) and the
+ * run configurations, ty, the Pyright servers and the
  * terminal's virtualenv activation. A Docker, Compose or WSL run target can be the
  * interpreter (`target:<id>`): its libraries are a read-only snapshot of the image, or
  * read in place in the WSL distribution.

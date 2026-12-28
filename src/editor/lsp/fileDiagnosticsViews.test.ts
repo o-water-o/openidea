@@ -92,3 +92,73 @@ describe("diagnostics of a file open in several views", () => {
     expect(diagnosticsFor(PATH)).toEqual([]);
   });
 });
+
+it("hides partial Python names, retains unrelated errors and restores real errors after idle", async () => {
+  const { diagnosticsAt, diagnosticsExtension, installDiagnosticsEvents } = await import("./diagnostics");
+  const { structure } = await import("@/editor/structure");
+  const stop = installDiagnosticsEvents();
+  const parse = vi.spyOn(structure, "syntaxErrors").mockResolvedValue({ errors: [], truncated: false });
+  const path = "/p/typing.py";
+  const view = new EditorView({
+    state: EditorState.create({
+      doc: "missing\n",
+      selection: { anchor: 8 },
+      extensions: [
+        lspDoc.of({ doc: 1, path, language: "python", uiMode: null, readOnly: false }),
+        diagnosticsExtension(),
+        syntaxErrorsExtension(),
+      ],
+    }),
+    parent: globalThis.document.body,
+  });
+  const stable: Diagnostic = { ...items[0]!, severity: "error", code: "unresolved-reference" };
+  const current: Diagnostic = { ...stable, range: { start: { line: 1, col: 0 }, end: { line: 1, col: 1 } } };
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    setFileDiagnostics(path, "ty", [stable]);
+    for (const char of "prin") {
+      view.dispatch({ ...view.state.replaceSelection(char), userEvent: "input.type" });
+      setFileDiagnostics(path, "ty", [stable, current]);
+      setFileDiagnostics(path, "ruff", [{ ...current, code: "F821" }]);
+      // eslint-disable-next-line no-await-in-loop -- sample the rendered diagnostics between keystrokes
+      await vi.advanceTimersByTimeAsync(150);
+      expect(diagnosticsAt(view, 0)).toHaveLength(1);
+      expect(diagnosticsAt(view, 8)).toEqual([]);
+    }
+    expect(parse).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(diagnosticsAt(view, 8)).toHaveLength(1);
+    view.dispatch({ ...view.state.replaceSelection("t"), userEvent: "input.type" });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(diagnosticsAt(view, 8)).toEqual([]);
+    setFileDiagnostics(path, "ty", [stable]);
+    setFileDiagnostics(path, "ruff", []);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(diagnosticsAt(view, 0)).toHaveLength(1);
+    expect(diagnosticsAt(view, 8)).toEqual([]);
+  } finally {
+    view.destroy();
+    setFileDiagnostics(path, "ty", []);
+    setFileDiagnostics(path, "ruff", []);
+    parse.mockRestore();
+    stop();
+  }
+});
+
+it("keeps a Python header error hidden while entering its indented body", () => {
+  const text = "if True:";
+  const editor = new EditorView({
+    state: EditorState.create({
+      doc: text,
+      selection: { anchor: text.length },
+      extensions: [document("python"), syntaxErrorsExtension()],
+    }),
+  });
+  views.push(editor);
+  setFileDiagnostics(PATH, SYNTAX_ERRORS_PRODUCER, items);
+  expect(diagnosticsFor(PATH)).toHaveLength(1);
+  for (const c of ["\n    ", ..."pass"]) {
+    editor.dispatch({ ...editor.state.replaceSelection(c), userEvent: "input.type" });
+    expect(diagnosticsFor(PATH)).toEqual([]);
+  }
+});

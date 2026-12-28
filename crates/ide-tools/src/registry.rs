@@ -111,6 +111,11 @@ pub struct ToolSpec {
 }
 
 impl ToolSpec {
+    /// Standalone binaries that older versions installed into a private virtualenv.
+    pub(crate) fn native_python_server(&self) -> bool {
+        matches!(self.name, "ty" | "ruff" | "pyrefly")
+    }
+
     pub fn asset_rules(&self) -> &'static [AssetRule] {
         match self.method {
             Method::Release { assets, .. } => assets,
@@ -129,6 +134,14 @@ const NODE: &[(&str, &str)] = &[("node", "Node.js is required (https://nodejs.or
 const ELIXIR: &[(&str, &str)] = &[("elixir", "Elixir is required (https://elixir-lang.org/install.html)")];
 const ELIXIR_LS_ASSETS: &[AssetRule] =
     &[any_arch(Mac, "elixir-ls-v*.zip"), any_arch(Linux, "elixir-ls-v*.zip"), any_arch(Windows, "elixir-ls-v*.zip")];
+const ASTRAL_ASSETS: &[AssetRule] = &[
+    rule(Mac, X64, "*-x86_64-apple-darwin.tar.gz"),
+    rule(Mac, Arm64, "*-aarch64-apple-darwin.tar.gz"),
+    rule(Linux, X64, "*-x86_64-unknown-linux-gnu.tar.gz"),
+    rule(Linux, Arm64, "*-aarch64-unknown-linux-gnu.tar.gz"),
+    rule(Windows, X64, "*-x86_64-pc-windows-msvc.zip"),
+    rule(Windows, Arm64, "*-aarch64-pc-windows-msvc.zip"),
+];
 const fn ver(cmd: &'static str) -> Option<(&'static str, &'static [&'static str])> {
     Some((cmd, &["--version"]))
 }
@@ -395,7 +408,11 @@ pub static TOOLS: &[ToolSpec] = &[
         display: "ty (Python)",
         kind: LanguageServer,
         commands: &["ty"],
-        method: Method::PipVenv { package: "ty" },
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "astral-sh/ty" },
+            assets: ASTRAL_ASSETS,
+            locate: &["ty"],
+        },
         fallback: None,
         version: ver("ty"),
         homepage: "https://docs.astral.sh/ty/",
@@ -417,7 +434,18 @@ pub static TOOLS: &[ToolSpec] = &[
         display: "Pyrefly (Python)",
         kind: LanguageServer,
         commands: &["pyrefly"],
-        method: Method::PipVenv { package: "pyrefly" },
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "pyrefly-org/pyrefly" },
+            assets: &[
+                rule(Mac, X64, "pyrefly-macos-x86_64.tar.gz"),
+                rule(Mac, Arm64, "pyrefly-macos-arm64.tar.gz"),
+                rule(Linux, X64, "pyrefly-linux-x86_64.tar.gz"),
+                rule(Linux, Arm64, "pyrefly-linux-arm64.tar.gz"),
+                rule(Windows, X64, "pyrefly-windows-x86_64.zip"),
+                rule(Windows, Arm64, "pyrefly-windows-arm64.zip"),
+            ],
+            locate: &["pyrefly"],
+        },
         fallback: None,
         version: ver("pyrefly"),
         homepage: "https://pyrefly.org",
@@ -428,7 +456,11 @@ pub static TOOLS: &[ToolSpec] = &[
         display: "Ruff",
         kind: LanguageServer,
         commands: &["ruff"],
-        method: Method::PipVenv { package: "ruff" },
+        method: Method::Release {
+            source: ReleaseSource::GitHub { repo: "astral-sh/ruff" },
+            assets: ASTRAL_ASSETS,
+            locate: &["ruff"],
+        },
         fallback: None,
         version: ver("ruff"),
         homepage: "https://docs.astral.sh/ruff/",

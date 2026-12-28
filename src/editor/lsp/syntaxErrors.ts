@@ -1,16 +1,14 @@
-/**
- * Syntax errors from the built-in parser (`structure.syntaxErrors`) as diagnostics, for files
- * no language server checks: none is configured for the language, or it is not installed,
- * stopped or crashed. A running server reports syntax errors itself, so none are added then.
- */
+/** Python owns syntax locally. Other languages use the built-in parser when no server checks them. */
 import type { Extension, Text } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
-import type { Diagnostic, ServerStatus, SyntaxError } from "@/bindings";
+import type { Diagnostic, ServerInfo, ServerStatus, SyntaxError } from "@/bindings";
 import { whenSynced } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { tx } from "@/platform/i18n";
 import { SYNTAX_ERRORS_PRODUCER } from "@/platform/inspections";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
+import { openPythonCheck } from "@/platform/pythonDiagnostics";
+import { useProject } from "@/platform/project";
 import { holdFileDiagnostics, setFileDiagnostics } from "./diagnostics";
 import { docOf } from "./lsp";
 import { rangeToOffsets } from "./positions";
@@ -35,33 +33,44 @@ const SKIPPED = new Set([
 ]);
 const RUNNING: ReadonlySet<ServerStatus> = new Set<ServerStatus>(["starting", "ready", "busy"]);
 
-let checked: Promise<ReadonlySet<string>> | null = null;
+let checked: Promise<ServerInfo[]> | null = null;
 const listeners = new Set<() => void>();
 let offEvents: (() => void) | null = null;
 
-/** Languages a running language server checks (cached until a server changes). */
-function checkedLanguages(): Promise<ReadonlySet<string>> {
+/** Running servers (cached until a server changes). */
+function runningServers(): Promise<ServerInfo[]> {
   checked ??= call(commands.lspServers()).then(
-    (servers) => new Set(servers.filter((s) => RUNNING.has(s.status)).flatMap((s) => s.languages)),
-    () => new Set<string>(),
+    (servers) => servers.filter((s) => RUNNING.has(s.status)),
+    () => [],
   );
   if (!offEvents) {
     const changed = () => {
       checked = null;
       for (const l of listeners) l();
     };
-    const off = [onIdeEvent("languageServer", changed), onIdeEvent("languageServerRemoved", changed)];
+    const off = [
+      onIdeEvent("languageServer", changed),
+      onIdeEvent("languageServerRemoved", changed),
+      onIdeEvent("fileTrustChanged", changed),
+      useProject.subscribe((state, previous) => {
+        if (state.project?.root !== previous.project?.root) changed();
+      }),
+    ];
     offEvents = () => off.forEach((f) => f());
   }
   return checked;
 }
 
-function syntaxErrorDiagnostic(e: SyntaxError): Diagnostic {
+function syntaxErrorDiagnostic(e: SyntaxError, python: boolean): Diagnostic {
   const expected = e.expected;
   return {
     range: e.range,
     severity: "error",
-    message: e.kind === "missing" && expected ? tx`'${expected}' expected` : tx("Unexpected token"),
+    message: python
+      ? tx(e.message)
+      : e.kind === "missing" && expected
+        ? tx`'${expected}' expected`
+        : tx("Unexpected token"),
     source: tx("Syntax"),
     code: null,
   };
@@ -111,38 +120,71 @@ export function syntaxErrorsExtension(): Extension {
     if (!doc || doc.virtual || SKIPPED.has(doc.language) || !isTauri()) return {};
     const release = holdFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let seq = 0;
+    const python = doc.language === "python" ? openPythonCheck(doc.path) : null;
+    let request: AbortController | undefined;
     const run = async () => {
-      const mine = ++seq;
+      const { signal } = (request = new AbortController());
       try {
-        if ((await checkedLanguages()).has(doc.language)) {
-          if (mine === seq) setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, []);
+        if (!python && (await runningServers()).some((s) => s.languages.includes(doc.language))) {
+          if (!signal.aborted) setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, []);
           return;
         }
+        if (signal.aborted) return;
         await whenSynced(view);
+        if (signal.aborted) return;
         const text = view.state.doc;
-        const { errors } = await structure.syntaxErrors(doc.doc);
+        const { errors } = await structure.syntaxErrors(doc.doc, { signal });
         const visible = doc.language === "html" ? await withoutFreeMarkerErrors(text, errors) : errors;
-        if (mine !== seq) return;
-        setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, visible.map(syntaxErrorDiagnostic));
+        if (signal.aborted) return;
+        setFileDiagnostics(
+          doc.path,
+          SYNTAX_ERRORS_PRODUCER,
+          visible.map((e) => syntaxErrorDiagnostic(e, !!python)),
+        );
+        python?.finish();
       } catch (e) {
+        if (signal.aborted) return;
+        if (python) {
+          setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, []);
+          python.finish(false);
+        }
         console.debug("[syntax errors]", e);
       }
     };
     const schedule = () => {
+      request?.abort();
       clearTimeout(timer);
       timer = setTimeout(() => void run(), INSPECT_DELAY);
     };
-    schedule();
-    listeners.add(schedule);
+    if (python) timer = setTimeout(() => void run(), 0);
+    else {
+      listeners.add(schedule);
+      schedule();
+    }
     return {
       update: (u) => {
-        if (u.docChanged) schedule();
+        if (!u.docChanged) return;
+        if (python) {
+          const { doc, selection } = u.state;
+          const head = selection.main.head;
+          let start = head;
+          u.changes.iterChangedRanges((_a, _b, from, to) => {
+            if (from <= head && head <= to) start = from;
+          });
+          python.edit(doc.lineAt(start).number - 1, doc.lineAt(head).number - 1);
+        }
+        schedule();
       },
       destroy: () => {
         clearTimeout(timer);
+        request?.abort();
         listeners.delete(schedule);
-        seq++;
+        if (!listeners.size) {
+          offEvents?.();
+          offEvents = null;
+          checked = null;
+        }
+        python?.close();
         release();
       },
     };

@@ -64,6 +64,7 @@ pub(crate) fn server(name: &str) -> LanguageServerConfig {
         features: Vec::new(),
         code_action_kinds: Vec::new(),
         max_java: None,
+        command_fallback_dir: None,
         launch_error: None,
         tsserver_project: false,
         tsserver_project_extras: Default::default(),
@@ -271,6 +272,51 @@ fn non_python_servers_and_empty_roots_are_untouched() {
 }
 
 #[test]
+fn ty_uses_the_selected_interpreter_and_merges_dependency_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let python = fake_venv(tmp.path(), "envs/selected environment");
+    fake_venv(tmp.path(), ".venv");
+    let mut settings = Settings::default();
+    settings.languages.python.interpreter = python.to_string_lossy().into_owned();
+    let mut cfg = server("ty");
+    configure_server(&mut cfg, tmp.path(), tmp.path(), &settings);
+    configure_python_extra_paths(&mut cfg, &["/deps/a".into(), "/deps/a".into(), "/deps/b".into()]);
+    let opts = serde_json::to_value(cfg.initialization_options.unwrap()).unwrap();
+    assert!(opts.get("pythonExtension").is_none());
+    let settings = cfg.settings.unwrap();
+    let executable = &settings["pythonExtension"]["activeEnvironment"]["executable"];
+    assert_eq!(executable["sysPrefix"], ide_core::ipc_path::to_ipc(&tmp.path().join("envs/selected environment")));
+    assert_eq!(url::Url::parse(executable["uri"].as_str().unwrap()).unwrap().to_file_path().unwrap(), python);
+    let env = &opts["configuration"]["environment"];
+    assert!(env.get("python").is_none());
+    assert_eq!(env["extra-paths"], serde_json::json!(["/deps/a", "/deps/b"]));
+    assert!(env.get("python-version").is_none());
+}
+
+#[test]
+fn ty_respects_explicit_environment_and_wrapped_settings() {
+    let mut cfg = server("ty");
+    cfg.initialization_options = Some(
+        toml::from_str(
+            r#"
+        [settings.ty.configuration.environment]
+        python = "/custom/python"
+        python-version = "3.13"
+        extra-paths = ["/first"]
+    "#,
+        )
+        .unwrap(),
+    );
+    crate::apply::configure_ty_interpreter(&mut cfg, Path::new("/detected/python"));
+    configure_python_extra_paths(&mut cfg, &["/first".into(), "/second".into()]);
+    let opts = serde_json::to_value(cfg.initialization_options.unwrap()).unwrap();
+    let env = &opts["settings"]["ty"]["configuration"]["environment"];
+    assert_eq!(env["python"], "/custom/python");
+    assert_eq!(env["python-version"], "3.13");
+    assert_eq!(env["extra-paths"], serde_json::json!(["/first", "/second"]));
+}
+
+#[test]
 fn pyright_gets_python_path_and_venv_env() {
     let tmp = tempfile::tempdir().unwrap();
     let py = fake_venv(tmp.path(), ".venv");
@@ -279,7 +325,33 @@ fn pyright_gets_python_path_and_venv_env() {
     let opts = serde_json::to_value(cfg.initialization_options.unwrap()).unwrap();
     assert_eq!(opts["python"]["pythonPath"], py.to_string_lossy().as_ref());
     assert_eq!(cfg.env["VIRTUAL_ENV"], tmp.path().join(".venv").to_string_lossy());
+    assert_eq!(cfg.command_fallback_dir.as_deref(), py.parent());
     assert!(cfg.env["PATH"].starts_with(&*tmp.path().join(".venv").join(bin_dir()).to_string_lossy()));
+}
+
+#[test]
+fn python_server_respects_the_users_command_and_search_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    fake_venv(tmp.path(), ".venv");
+    let mut s = Settings::default();
+    s.language_servers.entry("ty".into()).or_default().command = "my-ty".into();
+    for custom_path in [false, true] {
+        if custom_path {
+            let ls = s.language_servers.get_mut("ty").unwrap();
+            ls.command.clear();
+            ls.env.insert("PATH".into(), "/custom/bin".into());
+        }
+        let mut cfg = server("ty");
+        crate::apply::server_launch_overrides(&mut cfg, &s);
+        configure_server(&mut cfg, tmp.path(), tmp.path(), &s);
+        server_protocol_overrides(&mut cfg, &s);
+        assert!(cfg.command_fallback_dir.is_none());
+        if custom_path {
+            assert_eq!(cfg.env["PATH"], "/custom/bin");
+        } else {
+            assert_eq!(cfg.command, "my-ty");
+        }
+    }
 }
 
 #[test]

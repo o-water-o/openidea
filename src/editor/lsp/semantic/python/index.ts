@@ -57,6 +57,8 @@ const SYMBOL_BASES = new Set([
 ]);
 
 const pythonSemantics: LanguageSemantics = {
+  // Binding and shadowing analysis needs several passes over the entire tree.
+  deferSyntaxAbove: 10_000,
   symbolKinds: pythonSymbolKinds,
   syntaxRanges: (tree, doc, symbols, format) =>
     pythonSyntaxRanges(tree, doc, symbols as Map<string, PythonSymbolKind>, format),

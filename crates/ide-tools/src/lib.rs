@@ -167,10 +167,10 @@ pub fn tools_bin_dirs(app_data: &Path) -> Vec<PathBuf> {
 fn bin_dirs_in(root: &Path, platform: Platform) -> Vec<PathBuf> {
     let mut dirs = vec![root.join("node_modules").join(".bin")];
     for spec in TOOLS {
-        if let Some(d) = managed_bin_dir(root, spec, platform)
-            && !dirs.contains(&d)
-        {
-            dirs.push(d);
+        for dir in managed_bin_dirs(root, spec, platform) {
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
         }
     }
     dirs
@@ -204,21 +204,24 @@ struct DotnetToolOptions {
     min_sdk: u32,
 }
 
-fn managed_bin_dir(root: &Path, spec: &ToolSpec, platform: Platform) -> Option<PathBuf> {
-    match spec.fallback.unwrap_or(spec.method) {
+fn managed_bin_dirs(root: &Path, spec: &ToolSpec, platform: Platform) -> impl Iterator<Item = PathBuf> {
+    let venv_bin =
+        || root.join(spec.name).join("venv").join(if platform.os == Os::Windows { "Scripts" } else { "bin" });
+    let primary = match spec.fallback.unwrap_or(spec.method) {
         Method::Npm { .. } => Some(root.join("node_modules").join(".bin")),
         Method::Go { .. } | Method::Gem { .. } | Method::DotnetTool { .. } | Method::Release { .. } => {
             Some(root.join(spec.name).join("bin"))
         }
-        Method::PipVenv { .. } => {
-            Some(root.join(spec.name).join("venv").join(if platform.os == Os::Windows { "Scripts" } else { "bin" }))
-        }
+        Method::PipVenv { .. } => Some(venv_bin()),
         Method::Bundled { .. }
         | Method::Rustup { .. }
         | Method::PipUser { .. }
         | Method::PipTarget { .. }
         | Method::GemActive { .. } => None,
-    }
+    };
+    // A previous install remains usable until the next update replaces the whole tool directory.
+    let legacy = spec.native_python_server().then(venv_bin).filter(|dir| dir.is_dir());
+    primary.into_iter().chain(legacy)
 }
 
 /// Prepends [`tools_bin_dirs`] to this process's `PATH` so language servers,
@@ -259,7 +262,7 @@ pub fn path_with_tools(app_data: &Path, path: &std::ffi::OsStr) -> OsString {
 struct InstallSlot {
     cancel: CancellationToken,
     listeners: Mutex<Vec<mpsc::SyncSender<InstallEvent>>>,
-    result: std::sync::OnceLock<IdeResult<ToolInfo>>,
+    result: std::sync::OnceLock<IdeResult<()>>,
 }
 
 impl InstallSlot {
@@ -271,7 +274,7 @@ impl InstallSlot {
         });
     }
 
-    fn finish(&self, result: IdeResult<ToolInfo>) {
+    fn finish(&self, result: IdeResult<()>) {
         let _ = self.result.set(result);
         self.listeners.lock().clear();
     }
@@ -335,7 +338,7 @@ fn release_install_slot(name: &str, slot: &Arc<InstallSlot>) {
 
 /// Follows a running install: forwards its events to `emit`, lets `cancel`
 /// cancel it, and waits for its result.
-fn join_install(slot: &Arc<InstallSlot>, cancel: &CancellationToken, emit: Emit) -> IdeResult<ToolInfo> {
+fn join_install(slot: &Arc<InstallSlot>, cancel: &CancellationToken, emit: Emit) -> IdeResult<()> {
     // Fast path: already done.
     if let Some(r) = slot.result.get() {
         return r.clone();
@@ -518,7 +521,7 @@ fn npm_plugin_version(root: &Path, spec: &ToolSpec) -> Option<(String, bool)> {
     Some((version, pinned))
 }
 
-type BeforeReplace = std::sync::Arc<dyn Fn(&Path) + Send + Sync>;
+type BeforeReplace = std::sync::Arc<dyn Fn(&str, Option<&Path>) + Send + Sync>;
 /// Looks up a command the search path doesn't have (see [`Tools::with_locator`]).
 type Locator = std::sync::Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
 
@@ -535,6 +538,8 @@ pub struct Tools {
     custom: BTreeMap<String, PathBuf>,
     /// Executables found outside the search path (app bundles), by command.
     found: BTreeMap<String, PathBuf>,
+    /// Server discovery uses the original PATH, independent of the installer runtime.
+    python_server_path: Option<OsString>,
     runtime_commands: BTreeMap<String, PathBuf>,
     runtime_env: BTreeMap<String, String>,
     version_timeout: Duration,
@@ -544,7 +549,7 @@ pub struct Tools {
     vue_version: Option<String>,
     /// Tools › Download sources: the mirror prefix and its fallback behaviour.
     downloads: ToolDownloadSettings,
-    /// Runs just before an install replaces a tool's folder (see [`Self::with_before_replace`]).
+    /// Runs just before a tool's folder is replaced or removed (see [`Self::with_before_replace`]).
     before_replace: Option<BeforeReplace>,
     /// Finds commands the way their users do when they are not on the search path.
     locator: Option<Locator>,
@@ -568,6 +573,7 @@ impl Tools {
             platform,
             custom: BTreeMap::new(),
             found: BTreeMap::new(),
+            python_server_path: None,
             runtime_commands: BTreeMap::new(),
             runtime_env: BTreeMap::new(),
             version_timeout: Duration::from_secs(4),
@@ -587,6 +593,12 @@ impl Tools {
 
     /// Applies the project's SDKs to prerequisite lookup, probes and installer children.
     pub fn with_runtime(mut self, commands: BTreeMap<String, PathBuf>, env: BTreeMap<String, String>) -> Self {
+        self.python_server_path = commands.get("python").map(|python| {
+            match python.parent().filter(|_| ide_core::tool_path::venv_of(python).is_some()) {
+                Some(bin) => ide_core::tool_path::with_fallback(&self.system_path, bin),
+                None => self.system_path.clone(),
+            }
+        });
         self.runtime_commands = commands;
         self.runtime_env = env;
         self
@@ -646,17 +658,16 @@ impl Tools {
         self
     }
 
-    /// Called with a tool's folder just before an install changes it: after a release
-    /// download has finished, or before an installer that writes in place starts. The host
-    /// stops the language servers running from it there (Windows keeps their files locked).
-    pub fn with_before_replace(mut self, hook: impl Fn(&Path) + Send + Sync + 'static) -> Self {
+    /// Only the installer owning the change calls this hook. A private tool directory
+    /// must be unlocked before replacement. Shared toolchains (npm, rustup) have none.
+    pub fn with_before_replace(mut self, hook: impl Fn(&str, Option<&Path>) + Send + Sync + 'static) -> Self {
         self.before_replace = Some(std::sync::Arc::new(hook));
         self
     }
 
-    fn before_replace(&self, dir: &Path) {
+    fn before_replace(&self, name: &str, dir: Option<&Path>) {
         if let Some(hook) = &self.before_replace {
-            hook(dir);
+            hook(name, dir);
         }
     }
 
@@ -711,7 +722,7 @@ impl Tools {
     /// on `PATH`), started to run a script that imports rope.
     pub fn rope_command(&self) -> IdeResult<Command> {
         let managed = registry::find("pylsp")
-            .and_then(|spec| managed_bin_dir(&self.root, spec, self.platform))
+            .and_then(|spec| managed_bin_dirs(&self.root, spec, self.platform).next())
             .and_then(|dir| self.exe_in(&dir, "python"));
         let beside = || {
             let pylsp = std::fs::canonicalize(self.which("pylsp")?).ok()?;
@@ -762,6 +773,10 @@ impl Tools {
         candidates.into_iter().map(|c| dir.join(c)).find(|p| p.is_file())
     }
 
+    fn managed_executable(&self, spec: &ToolSpec) -> Option<PathBuf> {
+        managed_bin_dirs(&self.root, spec, self.platform).find_map(|dir| self.exe_in(&dir, spec.commands[0]))
+    }
+
     fn manifest(&self, name: &str) -> Option<Manifest> {
         let dir = self.root.join(name);
         let bytes = std::fs::read(dir.join(MANIFEST)).ok()?;
@@ -795,8 +810,15 @@ impl Tools {
 
     fn query_version(&self, spec: &ToolSpec, found: &Path) -> Option<String> {
         let (cmd, args) = spec.version?;
-        let sibling = found.parent().and_then(|d| self.exe_in(d, cmd));
-        let program = sibling.or_else(|| self.which(cmd))?;
+        let program = if cmd == spec.commands[0] {
+            found.to_owned()
+        } else if let Some(sibling) = found.parent().and_then(|d| self.exe_in(d, cmd)) {
+            sibling
+        } else if self.custom.contains_key(spec.commands[0]) {
+            return None;
+        } else {
+            self.which(cmd)?
+        };
         let mut c = self.command(program);
         c.args(args);
         let (ok, out) = run_quiet(c, self.version_timeout)?;
@@ -810,9 +832,7 @@ impl Tools {
     /// fallback that made it, even if the primary installer has appeared since.
     fn install_method(&self, spec: &ToolSpec) -> Method {
         let Some(fallback) = spec.fallback else { return spec.method };
-        let managed = managed_bin_dir(&self.root, spec, self.platform)
-            .and_then(|dir| self.exe_in(&dir, spec.commands[0]))
-            .is_some();
+        let managed = self.managed_executable(spec).is_some();
         if managed || self.method_missing(spec.method).is_some() { fallback } else { spec.method }
     }
 
@@ -911,15 +931,33 @@ impl Tools {
         let install_hint = usage.and_then(|u| u.install_hint.clone());
         let env_ok = usage.is_none_or(|u| self.required_env_set(u));
         let mut info = if let Some(spec) = spec {
-            let (status, path, version) = self.detect(spec);
             let unavailable_reason = self.unavailable_reason(spec);
             let bundled = matches!(spec.method, Method::Bundled { .. });
-            let can_uninstall = status == ToolStatus::Installed && !bundled;
+            let command = usage.and_then(|u| u.command.as_deref()).unwrap_or(spec.commands[0]);
+            let server_path = usage
+                .filter(|_| ide_language::PYTHON_SERVERS.contains(&name) && !self.custom.contains_key(command))
+                .and_then(|u| ide_core::tool_path::path_override(&u.env));
+            let (status, path, version, can_uninstall) = if let Some(search) = server_path {
+                // An explicit PATH replaces the default search, even when it finds nothing.
+                let root = self.work_dir.as_deref().unwrap_or(&self.root);
+                let path = ide_core::tool_path::find_command(command, search.as_ref(), root);
+                let managed = self.managed_executable(spec);
+                let status = match &path {
+                    None => ToolStatus::Missing,
+                    Some(_) if path == managed => ToolStatus::Installed,
+                    Some(_) => ToolStatus::Custom,
+                };
+                let version = path.as_ref().and_then(|p| self.query_version(spec, p));
+                (status, path, version, managed.is_some())
+            } else {
+                let (status, path, version) = self.detect(spec);
+                (status, path, version, status == ToolStatus::Installed && !bundled)
+            };
             let info = ToolInfo {
                 name: spec.name.to_string(),
                 display_name: spec.display.to_string(),
                 kind: spec.kind,
-                command: usage.and_then(|u| u.command.clone()).unwrap_or_else(|| spec.commands[0].to_string()),
+                command: command.to_owned(),
                 languages,
                 status,
                 path: path.map(Into::into),
@@ -996,16 +1034,7 @@ impl Tools {
             info.version = None;
             return info;
         }
-        info.version = spec.and_then(|spec| {
-            let (cmd, args) = spec.version?;
-            // The version command is the tool itself, whatever the chosen file is called.
-            let program =
-                if cmd == spec.commands[0] { path.clone() } else { path.parent().and_then(|d| self.exe_in(d, cmd))? };
-            let mut c = self.command(program);
-            c.args(args);
-            let (ok, out) = run_quiet(c, self.version_timeout)?;
-            if ok { parse_version(&out) } else { None }
-        });
+        info.version = spec.and_then(|spec| self.query_version(spec, path));
         info.status = ToolStatus::Custom;
         info.path = Some(path.clone().into());
         info
@@ -1029,7 +1058,12 @@ impl Tools {
             };
         }
         let main = spec.commands[0];
-        let managed = managed_bin_dir(&self.root, spec, self.platform).and_then(|d| self.exe_in(&d, main));
+        let managed = self.managed_executable(spec);
+        if ide_language::PYTHON_SERVERS.contains(&spec.name) && self.custom.contains_key(main) {
+            // Only installation ownership matters here. apply_custom probes the chosen program.
+            let status = if managed.is_some() { ToolStatus::Installed } else { ToolStatus::Missing };
+            return (status, managed, None);
+        }
         if let Some(path) = managed {
             let version = match spec.method {
                 Method::Npm { packages } => self.npm_package_version(npm_name(packages[0])),
@@ -1093,13 +1127,17 @@ impl Tools {
                     _ => (ToolStatus::Missing, None, None),
                 }
             }
-            _ => match self.which_or_found(main) {
-                Some(path) => {
-                    let version = self.query_version(spec, &path);
-                    (ToolStatus::OnPath, Some(path), version)
-                }
-                None => (ToolStatus::Missing, None, None),
-            },
+            _ => {
+                let path = match &self.python_server_path {
+                    Some(search) if ide_language::PYTHON_SERVERS.contains(&spec.name) => {
+                        ide_core::tool_path::find_command(main, search, &self.root)
+                    }
+                    _ => self.which_or_found(main),
+                };
+                let Some(path) = path else { return (ToolStatus::Missing, None, None) };
+                let version = self.query_version(spec, &path);
+                (ToolStatus::OnPath, Some(path), version)
+            }
         }
     }
 
@@ -1175,7 +1213,11 @@ impl Tools {
         let install_key = self.install_key(name);
         let slot = match install_slot(&install_key, cancel) {
             Ok(slot) => slot,
-            Err(slot) => return join_install(&slot, cancel, emit),
+            Err(slot) => {
+                join_install(&slot, cancel, emit)?;
+                // Only the installation is shared. Windows may select different executables.
+                return self.info(name, langs);
+            }
         };
         let _guard = match self.update_guard(name) {
             Ok(guard) => guard,
@@ -1216,7 +1258,7 @@ impl Tools {
             }
             // A release download replaces the folder only once it has the new version.
             if !matches!(method, Method::Release { .. }) {
-                self.before_replace(&self.root.join(spec.name));
+                self.before_replace(spec.name, owns_folder(method).then(|| self.root.join(spec.name)).as_deref());
                 if owns_folder(method) {
                     replacement = Some(replace::Replacement::begin(&self.root, spec.name, cancel)?);
                 }
@@ -1304,7 +1346,7 @@ impl Tools {
             self.drop_downloaded_update(name);
         }
         release_install_slot(&install_key, &slot);
-        slot.finish(result.clone());
+        slot.finish(result.as_ref().map(|_| ()).map_err(Clone::clone));
         result
     }
 
@@ -1918,7 +1960,16 @@ impl Tools {
             .collect();
         let found = archive::locate(&pkg, &names)
             .ok_or_else(|| IdeError::new(ErrorKind::Io, format!("`{main}` was not found in {}", dl.name)))?;
-        let rel = found.strip_prefix(&pkg).expect("inside pkg").to_path_buf();
+        // These archives contain one standalone executable. Put it in bin before replacing
+        // the previous install, without a path-dependent shell or batch launcher.
+        let rel = if spec.native_python_server() {
+            let rel = Path::new("bin").join(&exe_name);
+            std::fs::create_dir_all(pkg.join("bin"))?;
+            std::fs::rename(found, pkg.join(&rel))?;
+            rel
+        } else {
+            found.strip_prefix(&pkg).expect("inside pkg").to_path_buf()
+        };
         let final_dir = self.root.join(spec.name);
         // Downloads made by the IDE itself are not quarantined, but archives may carry the flag.
         clear_quarantine(&pkg);
@@ -1926,7 +1977,7 @@ impl Tools {
         // tool takes a while, and there is nothing left to cancel by then.
         let previous = replace::previous_dir(&self.root, spec.name);
         let _ = std::fs::remove_dir_all(&previous);
-        self.before_replace(&final_dir);
+        self.before_replace(spec.name, Some(&final_dir));
         put_in_place(&pkg, &final_dir, &previous, cancel)?;
         replace::discard(&self.root, &previous);
         let target = final_dir.join(&rel);
@@ -2003,7 +2054,7 @@ impl Tools {
     fn installed_version(&self, spec: &ToolSpec, method: Method) -> Option<String> {
         match method {
             Method::Release { .. } => {
-                managed_bin_dir(&self.root, spec, self.platform).and_then(|dir| self.exe_in(&dir, spec.commands[0]))?;
+                self.managed_executable(spec)?;
                 self.manifest(spec.name)?.version
             }
             // A pinned package (`typescript@6`) stays on its major version.
@@ -2147,6 +2198,7 @@ impl Tools {
             | Method::Release { .. } => {
                 let dir = self.root.join(spec.name);
                 if dir.exists() {
+                    self.before_replace(spec.name, Some(&dir));
                     std::fs::remove_dir_all(&dir)?;
                 }
                 // Still there only when `recover` could not rename it away.

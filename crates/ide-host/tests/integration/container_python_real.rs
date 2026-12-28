@@ -92,6 +92,8 @@ async fn compose_target_is_the_python_interpreter() {
         )
         .unwrap();
     };
+    // The diagnostic assertions below target basedpyright specifically.
+    set("languageServers.ty.enabled", serde_json::json!(false));
     set("runTargets", serde_json::json!([{ "kind": "compose", "id": "web", "name": "Compose web", "service": "web" }]));
 
     // A local interpreter: Django is only in the image.

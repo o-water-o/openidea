@@ -14,6 +14,10 @@ use std::path::{Path, PathBuf};
 pub const COMPOSE_SCHEMA_URL: &str =
     "https://raw.githubusercontent.com/compose-spec/compose-go/v2.16.2/schema/compose-spec.json";
 
+/// Servers that use the project's Python interpreter for analysis.
+pub const PYTHON_SERVERS: [&str; 8] =
+    ["basedpyright", "pyright", "ty", "pyrefly", "pylsp", "jedi-language-server", "ruff", "djlsp"];
+
 mod markers;
 pub mod plugin_point;
 mod registry;
@@ -267,8 +271,7 @@ pub struct LanguageServerConfig {
     /// never shut down or killed by the IDE.
     #[serde(default)]
     pub connect: Option<String>,
-    /// An alternative to the servers listed before it (pyright after
-    /// basedpyright): only used while none of those is installed.
+    /// An alternative to the servers listed before it, used while none is available.
     #[serde(default)]
     pub fallback: bool,
     /// Names of servers listed after this one that it makes redundant (a PHP server
@@ -308,6 +311,9 @@ pub struct LanguageServerConfig {
     /// newer `JAVA_HOME` is replaced by the newest installed JDK that fits.
     #[serde(default)]
     pub max_java: Option<u32>,
+    /// Search this directory last for the server binary, without changing the PATH of its children.
+    #[serde(skip)]
+    pub command_fallback_dir: Option<PathBuf>,
     /// Set by the settings hook when the server can't run here (jdtls without
     /// a JDK 21+); reported as the failure instead of launching it.
     #[serde(skip)]

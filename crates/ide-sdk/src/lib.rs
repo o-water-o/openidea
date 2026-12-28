@@ -94,11 +94,7 @@ pub struct Sdk {
     pub extra: Option<ide_core::IpcPath>,
 }
 
-/// Virtualenv directory of a Python executable (`<venv>/bin/python`), if it is one.
-pub fn venv_of(python: &Path) -> Option<PathBuf> {
-    let home = python.parent()?.parent()?;
-    home.join("pyvenv.cfg").is_file().then(|| home.to_path_buf())
-}
+pub use ide_core::tool_path::venv_of;
 
 pub(crate) fn bin_dir() -> &'static str {
     if cfg!(windows) { "Scripts" } else { "bin" }

@@ -2,7 +2,7 @@
 //! (`languages.python.interpreter = "target:<id>"`, PyCharm's Docker / Docker Compose
 //! interpreter).
 //!
-//! basedpyright / pyright run on this machine, so the library folders of the
+//! ty and the Pyright servers run on this machine, so the library folders of the
 //! container's `sys.path` are copied here once per image (a snapshot) and given to
 //! the server as `extraPaths`. Its interpreter is a neutral one: an empty virtualenv
 //! the IDE creates, so no local site-packages mix in. Without any local Python the
@@ -202,7 +202,7 @@ fn stub_folders(venv: &Path) -> Vec<PathBuf> {
     candidates.into_iter().filter(|d| has_stubs(d)).collect()
 }
 
-/// basedpyright / pyright: the neutral interpreter and the snapshot's folders as
+/// Python type checkers use the neutral interpreter and the snapshot's folders as
 /// `extraPaths`, after the stub packages installed in the neutral interpreter.
 /// Without a snapshot yet the server only loses the local interpreter.
 /// `extraPaths` are searched in order, before the interpreter's own packages
@@ -211,18 +211,27 @@ pub fn configure_server(cfg: &mut LanguageServerConfig, snapshot: Option<(&Path,
     let section = match cfg.name.as_str() {
         "basedpyright" => "basedpyright",
         "pyright" => "python",
+        "ty" => "ty",
         _ => return,
     };
     let Some((dir, snapshot)) = snapshot else { return };
     let mut folders = Vec::new();
     if let Some(python) = snapshot.neutral_python.as_deref().filter(|p| p.is_file()) {
-        merge_init_options(cfg, json!({ "python": { "pythonPath": python.to_string_lossy() } }));
+        if section == "ty" {
+            crate::apply::configure_ty_interpreter(cfg, python);
+        } else {
+            merge_init_options(cfg, json!({ "python": { "pythonPath": python.to_string_lossy() } }));
+        }
         if let Some(venv) = crate::venv_of(python) {
             cfg.env.insert("VIRTUAL_ENV".into(), venv.to_string_lossy().into_owned());
             folders = stub_folders(&venv);
         }
     }
     folders.extend(local_folders(dir, snapshot));
+    if section == "ty" {
+        crate::apply::configure_python_extra_paths(cfg, &folders);
+        return;
+    }
     let paths: Vec<String> = folders.iter().map(|p| p.to_string_lossy().into_owned()).collect();
     merge_init_options(cfg, json!({ "settings": { section: { "analysis": { "extraPaths": paths } } } }));
 }
@@ -446,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn basedpyright_gets_the_neutral_interpreter_and_extra_paths() {
+    fn python_checkers_get_the_neutral_interpreter_and_extra_paths() {
         let tmp = tempfile::tempdir().unwrap();
         let venv = tmp.path().join("neutral");
         let python = venv.join(crate::bin_dir()).join(crate::exe("python"));
@@ -467,6 +476,14 @@ mod tests {
         configure_server(&mut cfg, Some((tmp.path(), &snapshot)));
         let opts = serde_json::to_value(cfg.initialization_options.as_ref().unwrap()).unwrap();
         assert_eq!(opts["settings"]["python"]["analysis"]["extraPaths"], json!([site]));
+
+        let mut cfg = server("ty");
+        configure_server(&mut cfg, Some((tmp.path(), &snapshot)));
+        let opts = serde_json::to_value(cfg.initialization_options.as_ref().unwrap()).unwrap();
+        let env = &opts["configuration"]["environment"];
+        let executable = &cfg.settings.unwrap()["pythonExtension"]["activeEnvironment"]["executable"];
+        assert_eq!(executable["sysPrefix"], ide_core::ipc_path::to_ipc(&venv));
+        assert_eq!(env["extra-paths"], json!([ide_core::ipc_path::to_ipc(Path::new(&site))]));
 
         let mut cfg = server("ruff");
         configure_server(&mut cfg, Some((tmp.path(), &snapshot)));

@@ -215,6 +215,16 @@ impl Smoke {
         files: &'static [(&'static str, &'static str)],
         warm_up: Duration,
     ) -> Self {
+        Self::open_with_disabled_servers(language, fixture, files, warm_up, &[]).await
+    }
+
+    async fn open_with_disabled_servers(
+        language: &'static str,
+        fixture: &'static str,
+        files: &'static [(&'static str, &'static str)],
+        warm_up: Duration,
+        disabled: &[&str],
+    ) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let root = ide_core::canonicalize(tmp.path()).unwrap().join(fixture);
         copy_dir(&fixture_dir(fixture), &root);
@@ -235,6 +245,15 @@ impl Smoke {
             }),
             ..common::host_config(&app)
         }));
+        for name in disabled {
+            host.global_settings
+                .set(
+                    ide_workspace::settings::SettingsScope::Global,
+                    &format!("languageServers.{name}.enabled"),
+                    false.into(),
+                )
+                .unwrap();
+        }
         if language == "java" {
             // The Java checks assert jdtls diagnostics, actions and restart events.
             host.global_settings
@@ -1253,14 +1272,14 @@ const PYTHON: Checks = Checks {
         at("src/tasks/models.py", "class TaskList:", "TaskList"),
         &["src/tasks/cli.py", "src/tasks/models.py"],
     ),
-    hover: (at("src/tasks/cli.py", "tasks.add(\"Write release notes\"", "add"), "def add("),
+    hover: (at("src/tasks/cli.py", "tasks.add(\"Write release notes\"", "add"), "TaskList.add("),
     completion: (typed("src/tasks/cli.py", "tasks = build_demo()", "    tasks."), "pending"),
     quick_fix: QuickFix {
         typed: typed("src/tasks/cli.py", "tasks = build_demo()", "    print(Task)"),
-        diagnostic: "\"Task\" is not defined",
-        fix: Some(("from .models import Task", "from .models import Priority, Task, TaskList")),
+        diagnostic: "Name `Task` used when not defined",
+        fix: Some(("import tasks.Task", "from tasks import Task")),
     },
-    // basedpyright has no refactorings; Ruff's fixes are the Python intentions.
+    // Ruff supplies the unused-import fix alongside the type checker.
     intention: Some((at("src/tasks/models.py", "import os", "os"), "Remove unused import")),
     format: (
         typed("src/tasks/cli.py", "tasks = build_demo()", "    shown2 = {'a':1,'b':  2}"),
@@ -1283,14 +1302,31 @@ const PYTHON: Checks = Checks {
         typed("src/tasks/models.py", "from enum import IntEnum", "import abc"),
         Imports::Before("import os"),
     )),
-    // basedpyright has no `workspace/willRenameFiles`: the IDE rewrites the imports.
     file_move: Some(("src/tasks/models.py", "src/tasks/domain.py", "src/tasks/cli.py", "from .domain import")),
 };
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "language smoke: needs basedpyright and ruff"]
+#[ignore = "language smoke: needs ty and ruff"]
 async fn python() {
     smoke("python", PYTHON).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs basedpyright and ruff"]
+async fn python_basedpyright() {
+    let checks = Checks {
+        hover: (PYTHON.hover.0, "def add("),
+        quick_fix: QuickFix {
+            diagnostic: "\"Task\" is not defined",
+            fix: Some(("from .models import Task", "from .models import Priority, Task, TaskList")),
+            ..PYTHON.quick_fix
+        },
+        ..PYTHON
+    };
+    let smoke = Smoke::open_with_disabled_servers("python", checks.fixture, checks.files, checks.warm_up, &["ty"])
+        .await
+        .named("python_basedpyright");
+    smoke.run(&checks).await;
 }
 
 const RUST: Checks = Checks {

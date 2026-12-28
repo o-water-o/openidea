@@ -1,16 +1,23 @@
+import { deferred } from "@/test/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { languages } from "@codemirror/language-data";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { closeCompletion, completionStatus, currentCompletions } from "@codemirror/autocomplete";
+import {
+  acceptCompletion,
+  selectedCompletion,
+  closeCompletion,
+  completionStatus,
+  currentCompletions,
+} from "@codemirror/autocomplete";
 import type { CompletionItem, SymbolMatch } from "@/platform/ipc";
-import type { EditorDocContext } from "@/editor/api";
+import { registerPendingEdits, type EditorDocContext } from "@/editor/api";
 import { setInvokeRoute } from "@/platform/tauriCore";
 import { useProject } from "@/platform/project";
 import { useProjectRoots } from "@/platform/projectRoots";
 import { clearBackoffs } from "./availability";
 import { lspDoc } from "./lsp";
-import { basicCompletion, completionExtension, smartTypeCompletion } from "./completion";
+import { moveLookup, basicCompletion, completionExtension, smartTypeCompletion } from "./completion";
 
 vi.mock("@tauri-apps/api/core", async (original) => ({
   ...(await original<typeof import("@tauri-apps/api/core")>()),
@@ -114,7 +121,7 @@ function editor(doc: string, opts: { anchor?: number; python?: boolean; ctx?: Pa
     state: EditorState.create({
       doc,
       selection: { anchor: opts.anchor ?? doc.length },
-      extensions: [...(opts.python === false ? [] : [python]), completionExtension(), lspDoc.of(ctx)],
+      extensions: [...(opts.python === false ? [] : [python]), completionExtension(ctx.language), lspDoc.of(ctx)],
     }),
     parent: document.body,
   });
@@ -156,6 +163,210 @@ afterEach(() => {
   useProjectRoots.setState({ root: null, detected: [], attached: [], linkedModules: [], librariesListed: false });
   setInvokeRoute(null);
   clearBackoffs();
+});
+
+describe("Python local completion", () => {
+  function type(view: EditorView, insert: string) {
+    view.dispatch({ ...view.state.replaceSelection(insert), userEvent: "input.type" });
+  }
+
+  it("uses the UTF-16 ranges sent after syncing even when the local list was already shown", async () => {
+    const sync = deferred<void>();
+    const unregister = registerPendingEdits(() => sync.promise);
+    const text = 'readme = 1\n"𐐀"; print(re)';
+    const view = editor(text, { anchor: text.length - 1 });
+    const end = text.length - text.indexOf("\n");
+    const point = { line: 0, col: 0 };
+    const { stats } = setupRoutes({
+      serverItems: [
+        {
+          ...serverItem("read_text"),
+          replaceRange: { start: { line: 1, col: end - 4 }, end: { line: 1, col: end } },
+          additionalEdits: [{ range: { start: point, end: point }, new_text: "from lib import read_text\n" }],
+        },
+      ],
+    });
+    try {
+      basicCompletion(view);
+      await expect.poll(() => labels(view)).toContain("readme");
+      type(view, "ad");
+      expect(stats.lsp).toBe(0);
+    } finally {
+      unregister();
+      sync.resolve();
+    }
+    await expect.poll(() => labels(view)).toContain("read_text");
+    applyOption(view, "read_text", "read");
+    expect(view.state.doc.toString()).toBe('from lib import read_text\nreadme = 1\n"𐐀"; print(read_text)');
+  });
+
+  it("retries an expired snapshot without losing the local list", async () => {
+    const old = deferred<unknown>();
+    const fresh = deferred<unknown>();
+    let requests = 0;
+    setInvokeRoute((cmd) =>
+      cmd === "lsp_completion" ? (++requests === 1 ? old.promise : fresh.promise) : Promise.resolve(null),
+    );
+    const prefix = "read" + "a".repeat(65);
+    const local = prefix + "_local";
+    const view = editor(local + " = 1\nread");
+    basicCompletion(view);
+    await expect.poll(() => labels(view)).toContain(local);
+    for (let i = 0; i < 65; i++) type(view, "a");
+    old.resolve({ isIncomplete: false, items: [serverItem(prefix + "_obsolete")] });
+    await expect.poll(() => requests).toBe(2);
+    expect(labels(view)).toEqual([local]);
+    fresh.resolve({ isIncomplete: false, items: [serverItem(prefix + "_server")] });
+    await expect.poll(() => labels(view)).toContain(prefix + "_server");
+    expect(labels(view)).not.toContain(prefix + "_obsolete");
+  });
+
+  it("backs off after an immediate unavailable response and resumes on server readiness", async () => {
+    const opts = { lspUnavailable: true, serverItems: [serverItem("return_value")] };
+    const { stats } = setupRoutes(opts);
+    const view = editor("def f():\n    r");
+    for (const letter of "etur") {
+      type(view, letter);
+      // oxlint-disable-next-line no-await-in-loop -- let the popup refresh after each key
+      await expect.poll(() => labels(view)).toContain("return");
+      // oxlint-disable-next-line no-await-in-loop -- allow the automatic request to settle
+      await new Promise((done) => setTimeout(done, 60));
+    }
+    expect(stats.lsp).toBe(1);
+    opts.lspUnavailable = false;
+    clearBackoffs();
+    closeCompletion(view);
+    type(view, "n");
+    await expect.poll(() => labels(view)).toContain("return_value");
+  });
+
+  describe.each([true, false])("alphabetical ordering %s", (sortAlphabetically) => {
+    it.each(["off", "first", "all"])("filters both stages with case sensitivity %s", async (mode) => {
+      const completion = { sortAlphabetically, matchCase: mode !== "off", caseSensitivity: mode };
+      useProject.setState({ settings: { editor: { completion } } as never });
+      const reply = deferred<unknown>();
+      setInvokeRoute((cmd) => (cmd === "lsp_completion" ? reply.promise : Promise.resolve(null)));
+      const view = editor("def f(Result, result, READ):\n    R");
+      basicCompletion(view);
+      await expect.poll(() => labels(view)).toContain("READ");
+      type(view, "e");
+      await expect.poll(() => labels(view)).toContain("Result");
+      await expect.poll(() => labels(view).includes("READ")).toBe(mode !== "all");
+      const check = () => {
+        expect(labels(view)).toContain("Result");
+        expect(labels(view).includes("result")).toBe(mode === "off");
+        expect(labels(view).includes("return")).toBe(mode === "off");
+        expect(labels(view).includes("READ")).toBe(mode !== "all");
+      };
+      check();
+      reply.resolve({ isIncomplete: false, items: ["Remote", "remote", "READ"].map(serverItem) });
+      await expect.poll(() => labels(view)).toContain("Remote");
+      check();
+      expect(labels(view).includes("remote")).toBe(mode === "off");
+    });
+  });
+
+  it.each([false, true])("preserves a navigated function through refresh (ambiguous %s)", async (ambiguous) => {
+    const reply = deferred<unknown>();
+    setInvokeRoute((cmd) => (cmd === "lsp_completion" ? reply.promise : Promise.resolve(null)));
+    const view = editor("def retrieve(): pass\ndef f(result):\n    re");
+    basicCompletion(view);
+    await expect.poll(() => labels(view)).toContain("retrieve");
+    await new Promise((done) => setTimeout(done, 100));
+    expect(moveLookup(view, true)).toBe(true);
+    expect(selectedCompletion(view.state)?.label).toBe("retrieve");
+    const point = { line: 0, col: 0 };
+    const fn = {
+      ...serverItem("retrieve"),
+      kind: "function",
+      additionalEdits: [{ range: { start: point, end: point }, new_text: "from lib import retrieve\n" }],
+    };
+    reply.resolve({
+      isIncomplete: false,
+      items: [serverItem("ready"), fn, ...(ambiguous ? [{ ...fn, labelDescription: "other" }] : [])],
+    });
+    await expect.poll(() => labels(view)).toContain("ready");
+    expect(selectedCompletion(view.state)?.label).toBe("retrieve");
+    expect(selectedCompletion(view.state)).toHaveProperty("type", "function");
+    expect(acceptCompletion(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe(
+      (ambiguous ? "" : "from lib import retrieve\n") +
+        "def retrieve(): pass\ndef f(result):\n    retrieve" +
+        (ambiguous ? "" : "()"),
+    );
+  });
+
+  it("backs off after closing the list but lets explicit completion retry", async () => {
+    const reply = deferred<unknown>();
+    setInvokeRoute((cmd) => (cmd === "lsp_completion" ? reply.promise : Promise.resolve(null)));
+    const view = editor("def f():\n    re");
+    basicCompletion(view);
+    await expect.poll(() => labels(view)).toContain("return");
+    closeCompletion(view);
+    reply.reject({ kind: "unavailable", message: "offline" });
+    const { stats } = setupRoutes({ serverItems: [serverItem("return_value")] });
+    type(view, "t");
+    await expect.poll(() => labels(view)).toContain("return");
+    expect(stats.lsp).toBe(0);
+    closeCompletion(view);
+    basicCompletion(view);
+    await expect.poll(() => labels(view)).toContain("return_value");
+    expect(stats.lsp).toBe(1);
+  });
+
+  it.each([true, false])("ignores a late request after reopening (unavailable %s)", async (unavailable) => {
+    const old = deferred<unknown>();
+    setInvokeRoute((cmd) => (cmd === "lsp_completion" ? old.promise : Promise.resolve(null)));
+    const view = editor("def f():\n    re");
+    basicCompletion(view);
+    await expect.poll(() => labels(view)).toContain("return");
+    closeCompletion(view);
+    const { stats } = setupRoutes({ serverItems: [serverItem("return_value")] });
+    basicCompletion(view);
+    await expect.poll(() => labels(view)).toContain("return_value");
+    if (unavailable) old.reject({ kind: "unavailable", message: "offline" });
+    else old.resolve({ items: [serverItem("removed")], isIncomplete: false });
+    await new Promise((done) => setTimeout(done, 60));
+    expect(labels(view)).not.toContain("removed");
+    closeCompletion(view);
+    type(view, "t");
+    await expect.poll(() => labels(view)).toContain("return_value");
+    expect(stats.lsp).toBe(2);
+  });
+
+  it.each(["variable", null])("upgrades Python bindings when the server returns kind %s", async (kind) => {
+    const reply = deferred<unknown>();
+    setInvokeRoute((cmd) => (cmd === "lsp_completion" ? reply.promise : Promise.resolve(null)));
+    const view = editor("def compute(result):\n    ret");
+    basicCompletion(view);
+    await expect.poll(() => labels(view), { timeout: 500 }).toContain("return");
+    expect(labels(view)).toContain("result");
+    const result = { ...serverItem("result"), kind, detail: "Unknown" };
+    reply.resolve({ isIncomplete: false, items: [result, serverItem("retrieve")] });
+    await expect.poll(() => labels(view)).toContain("retrieve");
+    expect(labels(view).filter((name) => name === "result")).toHaveLength(1);
+    expect(currentCompletions(view.state).find((c) => c.label === "result")).toMatchObject({
+      type: "variable",
+      lsp: result,
+      apply: expect.any(Function),
+    });
+    expect(labels(view)).toContain("return");
+  });
+
+  it("keeps a sole local suggestion provisional and ignores a closed lookup's answer", async () => {
+    useProject.setState({ settings: { editor: { completion: { autoInsertSingle: true } } } as never });
+    const reply = deferred<unknown>();
+    setInvokeRoute((cmd) => (cmd === "lsp_completion" ? reply.promise : Promise.resolve(null)));
+    const view = editor("def f():\n    retu");
+    basicCompletion(view);
+    await expect.poll(() => labels(view), { timeout: 500 }).toEqual(["return"]);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    expect(view.state.doc.toString()).toMatch(/retu$/);
+    closeCompletion(view);
+    reply.resolve({ isIncomplete: false, items: [serverItem("return_value")] });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(completionStatus(view.state)).toBeNull();
+  });
 });
 
 describe("second Basic completion", () => {

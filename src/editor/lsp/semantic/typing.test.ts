@@ -8,7 +8,7 @@ import { lspDoc } from "../lsp";
 import "./java";
 import "./javascript";
 import "./python";
-import { semanticExtension } from "./index";
+import { languageSemantics, semanticExtension } from "./index";
 
 const requests = vi.hoisted(() => [] as Array<(tokens: SemanticTokens) => void>);
 vi.mock("../lsp", async (importOriginal) => ({
@@ -72,6 +72,38 @@ describe("semantic colours while typing", () => {
       expect(view.dom.querySelector(".cm-sem-python-builtin")?.textContent).toBe("print");
       expect(view.dom.querySelectorAll(".cm-sem-parameter")).toHaveLength(2);
     } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps mapped Python colours and scans a large file only once after typing settles", async () => {
+    const support = await loadSupport(findLanguageDescription("Python", "demo.py")!);
+    vi.useFakeTimers();
+    const source = "def f(x):\n    pri";
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: source + "\n# padding\n".repeat(2_000),
+        extensions: [support!, lspDoc.of({ doc: 94, language: "python" } as EditorDocContext), semanticExtension()],
+      }),
+    });
+    const scan = vi.spyOn(languageSemantics("python")!, "symbolKinds");
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(view.dom.querySelector(".cm-sem-parameter")?.textContent).toBe("x");
+      scan.mockClear();
+      view.dispatch({ changes: { from: source.length, insert: "n" } });
+      await vi.advanceTimersByTimeAsync(200);
+      view.dispatch({ changes: { from: source.length + 1, insert: "t(x)" } });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(scan).not.toHaveBeenCalled();
+      expect(view.dom.querySelector(".cm-sem-parameter")?.textContent).toBe("x");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(scan).toHaveBeenCalledTimes(1);
+      expect(view.dom.querySelector(".cm-sem-python-builtin")?.textContent).toBe("print");
+      expect(view.dom.querySelectorAll(".cm-sem-parameter")).toHaveLength(2);
+    } finally {
+      scan.mockRestore();
       view.destroy();
     }
   });
