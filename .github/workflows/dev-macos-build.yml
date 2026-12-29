@@ -1,0 +1,85 @@
+name: Dev macOS build
+
+# Manual dev build: produces a macOS installer from any branch as a workflow
+# artifact, without a tag, version bump, plugin API snapshot or release. Unsigned
+# unless the repository's release environment holds the Apple secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Rust target (x86_64-apple-darwin = Intel, aarch64-apple-darwin = Apple Silicon)"
+        type: choice
+        default: x86_64-apple-darwin
+        options:
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-macos-build-${{ github.ref_name }}-${{ inputs.target }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  TARGET: ${{ inputs.target }}
+
+jobs:
+  build:
+    # Same environment as release-build, where the Apple signing secrets live.
+    environment: release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with: { version: 11 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { targets: "${{ inputs.target }}" }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { key: "dev-${{ inputs.target }}", cache-on-failure: true }
+      - run: pnpm install --frozen-lockfile
+      # tauri-action takes the first tauri.conf.json in the checkout and mobile/ sorts
+      # before src-tauri/; harmless for the CLI, but keeps the tree consistent with release.
+      - run: rm -f mobile/tauri.conf.json
+      - name: Signing configured
+        id: signing
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+        run: echo "apple=$([ -n "$APPLE_ID" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+      - name: Build (unsigned)
+        if: steps.signing.outputs.apple != 'true'
+        run: pnpm exec tauri build --target "$TARGET"
+      - name: Build (signed and notarized)
+        if: steps.signing.outputs.apple == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: pnpm exec tauri build --target "$TARGET"
+      # tauri does not notarize the DMG around the app; do it and staple, as release-build does.
+      - name: Notarize DMG
+        if: steps.signing.outputs.apple == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          for dmg in target/$TARGET/release/bundle/dmg/*.dmg; do
+            xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
+              --team-id "$APPLE_TEAM_ID" --wait
+            xcrun stapler staple "$dmg"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openidea-macos-${{ inputs.target }}
+          if-no-files-found: error
+          path: |
+            target/${{ inputs.target }}/release/bundle/dmg/*.dmg
+            target/${{ inputs.target }}/release/bundle/macos/*.app.tar.gz
