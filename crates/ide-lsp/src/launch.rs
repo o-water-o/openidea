@@ -102,7 +102,7 @@ impl Launcher for ProcessLauncher {
         let mut env: Vec<(String, String)> = vec![("PATH".into(), search.to_string_lossy().into_owned())];
         env.extend(config.env.iter().filter(|(k, _)| !is_path_var(k)).map(|(k, v)| (k.clone(), v.clone())));
         #[cfg(windows)]
-        let mut config = std::borrow::Cow::Borrowed(config);
+        let mut launch_config = std::borrow::Cow::Borrowed(config);
         let binary = match &config.pinned {
             // A plugin's server: the approved program, unchanged since.
             Some(pin) => Some(pin.binary.verify().map_err(LaunchError::Failed)?.to_path_buf()),
@@ -119,7 +119,7 @@ impl Launcher for ProcessLauncher {
                     if let Some(program) =
                         ide_core::process::resolve_mise_program(&binary, root, &mut env, Some(cancel))
                     {
-                        break Some(program.prepend_to(&mut config.to_mut().args));
+                        break Some(program.prepend_to(&mut launch_config.to_mut().args));
                     }
                     if cancel.is_cancelled() {
                         break None;
@@ -160,7 +160,7 @@ impl Launcher for ProcessLauncher {
             return Err(LaunchError::Failed("language server launch cancelled".into()));
         }
         #[cfg(windows)]
-        let config = config.as_ref();
+        let config = launch_config.as_ref();
         if let Some(addr) = &config.connect {
             return crate::tcp::connect_or_start(
                 config,
