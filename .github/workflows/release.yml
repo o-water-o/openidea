@@ -1,7 +1,5 @@
 name: Release
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:
@@ -18,12 +16,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ inputs.tag }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
-  TAG: ${{ inputs.tag || github.ref_name }}
+  TAG: ${{ inputs.tag }}
   COMMUNITY_PLUGINS_INDEX: https://github.com/l0ng-ai/openidea-plugins/releases/download/index/index.json
 
 # The jobs that read a signing key or token, here and in the workflows called below, run in
@@ -93,7 +91,7 @@ jobs:
     needs: create-release
     uses: ./.github/workflows/release-build.yml
     with:
-      tag: ${{ inputs.tag || github.ref_name }}
+      tag: ${{ inputs.tag }}
       release_id: ${{ needs.create-release.outputs.release_id }}
     secrets: inherit
 
@@ -182,7 +180,7 @@ jobs:
     needs: publish
     if: ${{ !inputs.nightly }}
     uses: ./.github/workflows/cnb-mirror.yml
-    with: { tag: "${{ inputs.tag || github.ref_name }}" }
+    with: { tag: "${{ inputs.tag }}" }
     secrets: inherit
 
   # The cask in l0ng-ai/homebrew-tap; skipped for prereleases and without HOMEBREW_TAP_DEPLOY_KEY.
@@ -190,5 +188,5 @@ jobs:
     needs: publish
     if: ${{ !inputs.nightly }}
     uses: ./.github/workflows/homebrew.yml
-    with: { tag: "${{ inputs.tag || github.ref_name }}" }
+    with: { tag: "${{ inputs.tag }}" }
     secrets: inherit

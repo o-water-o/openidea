@@ -1,10 +1,10 @@
 name: Mobile
 
 # The phone app (mobile/), both platforms at the version of the desktop it comes from.
-# - A `mobile-v<x.y.z>` tag, on a commit whose workspace version is x.y.z: a signed
+# - A manual run on a `mobile-v<x.y.z>` tag whose workspace version is x.y.z: a signed
 #   Android APK attached to a draft release of the same name, and an iOS build uploaded
 #   to TestFlight as <x.y.z>.<build number>.
-# - A manual run builds and signs both and uploads nothing; the APK and the .ipa are
+# - A manual run on a branch builds and signs both. The APK and the .ipa are
 #   kept as workflow artifacts.
 # - A pull request that touches the phone app builds both unsigned: forks get no secrets.
 #
@@ -13,8 +13,6 @@ name: Mobile
 # release needs a newer version. TestFlight builds only need a higher build number.
 
 on:
-  push:
-    tags: ["mobile-v*"]
   pull_request:
     branches: [main]
     paths:

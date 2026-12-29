@@ -1,0 +1,96 @@
+name: Desktop build
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Build all x64 packages or use one runner
+        type: choice
+        default: all
+        options: [all, ubuntu-22.04, windows-latest, macos-26-intel, macos-15-intel, macos-26]
+      tag:
+        description: Existing release tag to rebuild (leave blank for the selected branch)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-build-${{ inputs.tag || github.ref }}-${{ inputs.runner }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: ${{ matrix.os }} x64
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runner == 'all' && '["ubuntu-22.04","windows-latest","macos-26-intel"]' || format('["{0}"]', inputs.runner)) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
+      - name: Select x64 packages
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) target=x86_64-unknown-linux-gnu; bundles=deb,appimage ;;
+            Windows) target=x86_64-pc-windows-msvc; bundles=nsis,msi ;;
+            macOS) target=x86_64-apple-darwin; bundles=dmg ;;
+          esac
+          echo "TARGET=$target" >> "$GITHUB_ENV"
+          echo "BUNDLES=$bundles" >> "$GITHUB_ENV"
+          echo "OPENIDEA_BUILD=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with: { version: 11 }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 22, cache: pnpm }
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with: { targets: "${{ env.TARGET }}" }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with: { key: "${{ env.TARGET }}" }
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - run: pnpm install --frozen-lockfile
+      - name: Build unsigned installers
+        shell: bash
+        run: |
+          pnpm exec tauri build --ci --no-sign --target "$TARGET" --bundles "$BUNDLES" \
+            --config '{"bundle":{"createUpdaterArtifacts":false},"plugins":{"updater":{"endpoints":[]}}}'
+      - name: Verify Intel Mac disk image
+        if: runner.os == 'macOS'
+        working-directory: target/${{ env.TARGET }}/release/bundle
+        run: |
+          hdiutil verify dmg/*.dmg
+          mount_dir=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" dmg/*.dmg
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          app="$mount_dir/OpenIDEA.app/Contents/MacOS/openidea"
+          lipo "$app" -verify_arch x86_64
+          "$app" --cli --version | grep -F "Build #$OPENIDEA_BUILD"
+      - name: Collect installers
+        shell: bash
+        working-directory: target/${{ env.TARGET }}/release/bundle
+        run: |
+          mkdir installers
+          case "$RUNNER_OS" in
+            Linux) cp deb/*.deb appimage/*.AppImage installers/ ;;
+            Windows) cp nsis/*-setup.exe msi/*.msi installers/ ;;
+            macOS) cp dmg/*.dmg installers/ ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pyidea-${{ runner.os }}-x64
+          path: target/${{ env.TARGET }}/release/bundle/installers/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
