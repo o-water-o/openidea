@@ -6,82 +6,25 @@
 </p>
 
 <p align="center">
-  使い慣れた IDE を、Rust で再構築。
+  Python 開発に特化した <a href="https://github.com/l0ng-ai/openidea">OpenIDEA</a> の非公式フォークです。
 </p>
 
 <p align="center">
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · 日本語 · <a href="README.ar.md">العربية</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>ダウンロード</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh">公式サイト</a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction">ドキュメント</a>
-  &nbsp;·&nbsp;
-  <a href="#ベンチマーク">ベンチマーク</a>
-  &nbsp;·&nbsp;
-  <a href="#プラグイン">プラグイン</a>
-  &nbsp;·&nbsp;
-  <a href="#コミュニティ">コミュニティ</a>
-</p>
+Linux、Windows、Intel Mac 用のインストーラーは [Releases](https://github.com/o-water-o/pyidea/releases/latest) から入手できます。更新時も同じページから手動でインストールしてください。
 
-https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
+## 主な改善点
 
-OpenIDEA は、キーマップ、ツールウィンドウ、すべてを検索する操作感など、IntelliJ IDEA
-のワークフローを Rust コアのネイティブアプリとして実現します。
+- 言語サーバーの応答を待たずに、キーワードやローカル変数名の補完候補をすぐに表示します。
+- 入力が一段落してから構文をチェックし、入力途中の誤検出や赤い波線のちらつきを抑えます。
+- 型チェック、コード補完、定義へのジャンプには標準で **ty** を使用します。
+- ty と Ruff は OpenIDEA から一度インストールすれば、複数のプロジェクトや仮想環境で共有できます。
 
-エディター、コードインサイト、デバッガー、Git、ターミナル、データベースおよび HTTP クライアントを備え、
-60 以上の言語に対応。macOS、Windows、Linux 向けビルドを提供しています。
+## ソースから実行
 
-macOS では Homebrew を使ってインストールすることもできます：
-
-```bash
-brew install --cask l0ng-ai/tap/openidea
-```
-
-## ベンチマーク
-
-キャッシュが温まった状態で [freqtrade](https://github.com/freqtrade/freqtrade)（Python、約 770 ファイル）を
-開いた際の 5 回計測の中央値：
-
-|                                | OpenIDEA             | IntelliJ IDEA 2026.2.3 |
-| ------------------------------ | -------------------- | ---------------------- |
-| プロジェクトのウィンドウ表示   | **0.9 s**            | 3.1 s                  |
-| 準備完了（CPU が安定した状態） | **1.1 s**            | 13.2 s                 |
-| メモリ（USS、全プロセス）      | **169 MB**           | 2011 MB                |
-| 準備完了までの CPU 時間        | **2.4 s**            | 47.9 s                 |
-| アイドル時 CPU                 | 1 コアあたり **4 %** | 1 コアあたり 7 %       |
-| 終了                           | **0.3 s**            | 5.9 s                  |
-
-`main` ブランチの OpenIDEA リリースビルドと、デフォルト設定およびプラグインの IDEA を使用し、
-Windows 11、32 コア AMD、62 GB RAM 環境で計測しました。
-IDEA は Python をより深く解析するため、双方の「準備完了」は同じ作業量を意味するものではありません。
-どちらも外部から同じ方法で計測しています。ご自身のマシンやプロジェクトで実行するには [`perf/compare`](perf/compare) を参照してください。
-
-## プラグイン
-
-プラグインにより、アクション、補完、クイックフィックス、ツールウィンドウ、カスタムエディター、
-テーマ、ファイルアイコン、言語サポートを追加できます。プラグインはサンドボックス化された WebAssembly
-コンポーネントとして動作し、テーマ、アイコンテーマ、言語サポートはコード不要で作成できます。
-
-「Settings › Plugins」からインストールするか、`openidea-plugin new` で独自のプラグインを作成できます。
-詳細は [Writing OpenIDEA plugins](https://openidea.sh/en/plugins/overview) を参照してください。
-プラグイン API は現在プレビュー版です。
-
-## コミュニティ
-
-- [Discord](https://discord.gg/AsZqMgxZm) — 質問、フィードバック、リリース情報。
-- QQ グループ（ID `959996167`）— スキャンして参加：
-
-  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ グループ QR コード" width="200">
-
-- WeChat グループ — スキャンして参加：
-
-  <img src=".github/assets/wechat-group-9.png" alt="WeChat グループ QR コード" width="200">
-
-- コントリビュート：[CONTRIBUTING.md](CONTRIBUTING.md) と[コントリビューター向けドキュメント](https://openidea.sh/en/contribute/setup)を参照してください。
+[必要なツール](docs/en/contribute/setup.mdx#prerequisites)をインストールし、このリポジトリのルートで `pnpm install`、`pnpm tauri dev` の順に実行します。
 
 ## ライセンス
 

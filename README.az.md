@@ -6,84 +6,25 @@
 </p>
 
 <p align="center">
-  Tanıdığınız IDE, Rust ilə yenidən qurulub.
+  <a href="https://github.com/l0ng-ai/openidea">OpenIDEA</a> layihəsinin Python ilə proqramlaşdırma üçün optimallaşdırılmış qeyri-rəsmi forkudur.
 </p>
 
 <p align="center">
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · Azərbaycanca · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/l0ng-ai/openidea/releases/latest"><b>Yüklə</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh">Vebsayt</a>
-  &nbsp;·&nbsp;
-  <a href="https://openidea.sh/en/introduction">Sənədlər</a>
-  &nbsp;·&nbsp;
-  <a href="#performans-müqayisəsi">Performans</a>
-  &nbsp;·&nbsp;
-  <a href="#plaginlər">Plaginlər</a>
-  &nbsp;·&nbsp;
-  <a href="#i%CC%87cma">İcma</a>
-</p>
+Linux, Windows və ya Intel Mac üçün quraşdırma paketini [Releases](https://github.com/o-water-o/pyidea/releases/latest) səhifəsindən endirin. Yeniləmələri həmin səhifədən əl ilə quraşdırın.
 
-https://github.com/user-attachments/assets/234dd54c-1255-4b3a-b35c-533d78d737c0
+## Əsas təkmilləşdirmələr
 
-OpenIDEA IntelliJ IDEA-dakı iş tərzini (klaviatura qısayollarını, alət pəncərələrini,
-hər şeyi bir yerdən axtarmaq vərdişini) nüvəsi Rust ilə yazılmış nativ tətbiqə gətirir.
+- Açar sözlər və lokal dəyişən adları üçün təkliflər dil serverinin cavabını gözləmədən dərhal görünür.
+- Sintaksis yoxlaması yazmağa fasilə verdikdə başlayır. Beləliklə, yanlış xəbərdarlıqlar azalır və qırmızı xətlər daha az yanıb-sönür.
+- Tiplərin yoxlanması, kodun tamamlanması və tərifə keçid üçün standart olaraq **ty** istifadə olunur.
+- ty və Ruff alətlərini OpenIDEA vasitəsilə bir dəfə quraşdırıb müxtəlif layihələrdə və virtual mühitlərdə istifadə edə bilərsiniz.
 
-Redaktor, kod analizi, sazlayıcı (debugger), Git, terminal, verilənlər bazası və HTTP klientləri:
-60-dan çox dil üçün. macOS, Windows və Linux üçün versiyaları var.
+## Mənbə kodundan işə salmaq
 
-macOS-da Homebrew ilə də quraşdıra bilərsiniz:
-
-```bash
-brew install --cask l0ng-ai/tap/openidea
-```
-
-## Performans müqayisəsi
-
-[freqtrade](https://github.com/freqtrade/freqtrade) layihəsinin (Python, ~770 fayl)
-keşlər hazır olduqda açılması, 5 ölçmənin medianı:
-
-|                                 | OpenIDEA             | IntelliJ IDEA 2026.2.3 |
-| ------------------------------- | -------------------- | ---------------------- |
-| Layihə ilə pəncərənin açılması  | **0,9 san**          | 3,1 san                |
-| Hazır vəziyyət (CPU sakitləşib) | **1,1 san**          | 13,2 san               |
-| Yaddaş (USS, bütün proseslər)   | **169 MB**           | 2011 MB                |
-| Hazır olana qədər CPU vaxtı     | **2,4 san**          | 47,9 san               |
-| Boş dayanarkən CPU              | Bir nüvənin **4%**-i | Bir nüvənin 7%-i       |
-| Bağlanma                        | **0,3 san**          | 5,9 san                |
-
-OpenIDEA-nın `main` budağından yığılmış buraxılış (release) versiyası və standart ayar və plaginlərlə IDEA;
-Windows 11, 32 nüvəli AMD, 62 GB RAM.
-IDEA Python kodunu daha dərindən analiz edir, ona görə də "hazır" hər iki tərəfdə eyni iş demək deyil.
-Hər ikisi kənardan, eyni üsulla ölçülüb: öz kompüterinizdə və layihələrinizdə yoxlamaq üçün
-[`perf/compare`](perf/compare) qovluğuna baxın.
-
-## Plaginlər
-
-Plaginlər əməliyyatlar, kod tamamlama, sürətli düzəlişlər, alət pəncərələri, xüsusi redaktorlar,
-temalar, fayl ikonları və dillər əlavə edir. Onlar təcrid olunmuş (sandbox) WebAssembly komponentləri kimi işləyir;
-temalar, ikon temaları və dillər üçün isə ümumiyyətlə kod yazmaq lazım deyil.
-
-Plaginləri Ayarlar › Plaginlər (Settings › Plugins) bölməsindən quraşdırın və ya
-`openidea-plugin new` ilə özünüzünkünü yaratmağa başlayın. Ətraflı məlumat üçün
-[OpenIDEA plaginlərinin yazılması](https://openidea.sh/en/plugins/overview) səhifəsinə baxın.
-Plagin API-si hələ ilkin baxış (preview) mərhələsindədir.
-
-## İcma
-
-- [Discord](https://discord.gg/AsZqMgxZm): suallar, rəylər və yeni buraxılış xəbərləri.
-- QQ qrupu (ID `959996167`), qoşulmaq üçün kodu skan edin:
-
-  <img src=".github/assets/qq-group-qr.png" alt="OpenIDEA QQ qrupunun QR kodu" width="200">
-
-- WeChat qrupu, qoşulmaq üçün kodu skan edin:
-
-  <img src=".github/assets/wechat-group-9.png" alt="WeChat qrupunun QR kodu" width="200">
-
-- Töhfə vermək üçün: [CONTRIBUTING.md](CONTRIBUTING.md) və [töhfəçilər üçün sənədlər](https://openidea.sh/en/contribute/setup).
+[Lazımi alətləri](docs/en/contribute/setup.mdx#prerequisites) quraşdırdıqdan sonra bu repozitoriyanın kök qovluğunda əvvəlcə `pnpm install`, sonra `pnpm tauri dev` əmrini icra edin.
 
 ## Lisenziya
 
