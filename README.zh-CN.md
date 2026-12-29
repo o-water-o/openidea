@@ -13,6 +13,8 @@
   <a href="README.md">English</a> · 简体中文 · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
 </p>
 
+从 [Releases](https://github.com/o-water-o/pyidea/releases/latest) 下载 Linux、Windows 或 Intel Mac 安装包。后续版本请在同一页面手动更新。
+
 ## 主要改进
 
 - 关键词和局部变量名即时补全，无需等待语言服务器。

@@ -13,6 +13,8 @@
   English · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
 </p>
 
+Download the Linux, Windows or Intel Mac build from [Releases](https://github.com/o-water-o/pyidea/releases/latest). Install updates manually from the same page.
+
 ## Python improvements
 
 - Get immediate suggestions for keywords and local names, even while the language server starts.

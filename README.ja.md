@@ -13,6 +13,8 @@
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · <a href="README.ru.md">Русский</a> · 日本語 · <a href="README.ar.md">العربية</a>
 </p>
 
+Linux、Windows、Intel Mac 用のインストーラーは [Releases](https://github.com/o-water-o/pyidea/releases/latest) から入手できます。更新時も同じページから手動でインストールしてください。
+
 ## 主な改善点
 
 - 言語サーバーの応答を待たずに、キーワードやローカル変数名の補完候補をすぐに表示します。

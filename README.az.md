@@ -13,6 +13,8 @@
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · Azərbaycanca · <a href="README.ru.md">Русский</a> · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
 </p>
 
+Linux, Windows və ya Intel Mac üçün quraşdırma paketini [Releases](https://github.com/o-water-o/pyidea/releases/latest) səhifəsindən endirin. Yeniləmələri həmin səhifədən əl ilə quraşdırın.
+
 ## Əsas təkmilləşdirmələr
 
 - Açar sözlər və lokal dəyişən adları üçün təkliflər dil serverinin cavabını gözləmədən dərhal görünür.

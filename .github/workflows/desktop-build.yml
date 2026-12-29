@@ -31,6 +31,11 @@ jobs:
             target: x86_64-pc-windows-msvc
             bundles: nsis,msi
             files: nsis/*-setup.exe msi/*.msi
+          - platform: macOS
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            bundles: dmg
+            files: dmg/*.dmg
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,7 +58,19 @@ jobs:
         shell: bash
         run: |
           pnpm exec tauri build --ci --no-sign --target ${{ matrix.target }} \
-            --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+            --bundles ${{ matrix.bundles }} \
+            --config '{"bundle":{"createUpdaterArtifacts":false},"plugins":{"updater":{"endpoints":[]}}}'
+      - name: Verify Intel Mac disk image
+        if: runner.os == 'macOS'
+        working-directory: target/${{ matrix.target }}/release/bundle
+        run: |
+          hdiutil verify dmg/*.dmg
+          mount_dir=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" dmg/*.dmg
+          trap 'hdiutil detach "$mount_dir"' EXIT
+          app="$mount_dir/OpenIDEA.app/Contents/MacOS/openidea"
+          lipo "$app" -verify_arch x86_64
+          "$app" --cli --version | grep -F "Build #$OPENIDEA_BUILD"
       - name: Collect installers
         shell: bash
         working-directory: target/${{ matrix.target }}/release/bundle

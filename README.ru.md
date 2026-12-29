@@ -13,6 +13,8 @@
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.tr.md">Türkçe</a> · <a href="README.az.md">Azərbaycanca</a> · Русский · <a href="README.ja.md">日本語</a> · <a href="README.ar.md">العربية</a>
 </p>
 
+Скачайте установщик для Linux, Windows или Mac с процессором Intel в разделе [Releases](https://github.com/o-water-o/pyidea/releases/latest). Обновления устанавливаются вручную с той же страницы.
+
 ## Основные улучшения
 
 - Подсказки для ключевых слов и локальных переменных появляются сразу, без ожидания ответа языкового сервера.
