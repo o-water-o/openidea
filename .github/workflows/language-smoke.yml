@@ -12,9 +12,10 @@ name: Language smoke
 # every crate it runs: scripts/smoke-paths.test.ts checks them (`node scripts/smoke-paths.ts
 # [file…]` lists what they miss, or the languages a change runs).
 on:
-  push:
+  pull_request:
     branches: [main]
-    paths: &paths
+    types: [opened, synchronize, reopened]
+    paths:
       - "crates/**"
       - "languages/**"
       - "fixtures/**"
@@ -84,10 +85,6 @@ on:
       - "patches/**"
       - ".github/workflows/language-smoke.yml"
       - ".github/tool-versions.env"
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened]
-    paths: *paths
   workflow_dispatch:
 
 permissions:
@@ -95,7 +92,6 @@ permissions:
 
 concurrency:
   group: language-smoke-${{ github.ref }}
-  # A new push supersedes a PR's run; on main every merge runs to the end (and saves the cache).
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -105,7 +101,7 @@ env:
 jobs:
   # The languages a pull request can affect: a change to one language's fixture, definition or
   # JDT LS bundle runs that language; crates the smoke doesn't exercise and other crates' tests
-  # run none; anything else runs them all. Pushes and manual runs always run them all.
+  # run none; anything else runs them all. Manual runs always run them all.
   changes:
     name: Changes
     # Self-hosted runners (scripts/selfhost-runner) only for trusted events, and only while the
