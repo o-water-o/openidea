@@ -125,9 +125,9 @@ impl Target {
         deadline: tokio::time::Instant,
     ) -> Vec<Diagnostic> {
         let enc = self.enc();
-        if self.server.name == "ty" && self.caps().has("diagnosticProvider") {
+        if self.caps().has("diagnosticProvider") {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-            crate::ty::check_defaults(&self.server, enc, text, &mut items, cancel, left).await;
+            crate::pull::supplement(&self.server, enc, || Some(text.clone()), &mut items, cancel, left).await;
         }
         let conv = convert::Conv::new(enc, |_| Some(text.clone()));
         items.into_iter().map(|d| convert::diagnostic(&conv, path, d, &self.server.name)).collect()

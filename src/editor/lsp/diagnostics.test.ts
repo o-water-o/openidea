@@ -63,6 +63,25 @@ describe("editor diagnostics store", () => {
     setFileDiagnostics(path, "ruff", []);
   });
 
+  it("keeps the parser error after a trailing dot without hiding real missing attributes", () => {
+    const path = "/p/member.py";
+    const check = openPythonCheck(path);
+    const syntax = d(4, 26, 27, "error", { message: "Expected an identifier" });
+    const empty = d(4, 11, 26, "error", { code: "missing-attribute", message: "Module `pkg` has no member ``" });
+    const named = { ...empty, message: "Module `pkg` has no member `run`" };
+    try {
+      setFileDiagnostics(path, "syntax", [syntax]);
+      setFileDiagnostics(path, "ty", [empty, named]);
+      expect(diagnosticsFor(path).map((item) => item.message)).toEqual([syntax.message, named.message]);
+      setFileDiagnostics(path, "syntax", []);
+      expect(diagnosticsFor(path)).toHaveLength(2);
+    } finally {
+      check.close();
+      setFileDiagnostics(path, "syntax", []);
+      setFileDiagnostics(path, "ty", []);
+    }
+  });
+
   it("assigns syntax to the parser, unresolved names to the checker and unused imports to Ruff", () => {
     const path = "/p/checks.py";
     const check = openPythonCheck(path);
@@ -71,10 +90,6 @@ describe("editor diagnostics store", () => {
     const unused = d(2, 7, 9, "warning");
     const version = d(3, 0, 5, "error", { message: "Cannot use match on Python 3.9", code: "invalid-syntax" });
     const type = d(1, 0, 1, "error", { code: "invalid-assignment" });
-    const context = d(4, 0, 8, "error", {
-      code: "invalid-syntax",
-      message: "`return` statement outside of a function",
-    });
     setFileDiagnostics(path, "syntax", [syntax]);
     setFileDiagnostics(path, "ruff", [
       { ...syntax, code: "invalid-syntax" },
@@ -87,7 +102,6 @@ describe("editor diagnostics store", () => {
       { ...missing, code: "unresolved-reference" },
       type,
       version,
-      context,
     ]);
     const shown = () => diagnosticsFor(path).map(({ source, code }) => [source, code]);
     try {
@@ -96,7 +110,6 @@ describe("editor diagnostics store", () => {
         ["ruff", "F401"],
         ["ty", "unresolved-reference"],
         ["ty", "invalid-assignment"],
-        ["ty", "invalid-syntax"],
         ["ty", "invalid-syntax"],
       ]);
       setFileDiagnostics(path, "ty", []);
@@ -128,7 +141,7 @@ describe("editor diagnostics store", () => {
       setFileDiagnostics(path, "ruff", []);
       expect(shown()).toContainEqual(["basedpyright", "reportUnusedImport"]);
       check.finish(false);
-      expect(shown()).toContainEqual(["basedpyright", null]);
+      expect(diagnosticsFor(path).map((item) => item.message)).toContain('Expected ":"');
     } finally {
       check.close();
       for (const key of ["syntax", "ruff", "ty", "pyrefly", "basedpyright"]) setFileDiagnostics(path, key, []);

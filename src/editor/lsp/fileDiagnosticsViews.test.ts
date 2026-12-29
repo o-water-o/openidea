@@ -8,6 +8,8 @@ vi.mock("@/platform/ipc", async (orig) => ({
   isTauri: () => true,
 }));
 
+const { mirroredChange } = await import("@/editor/api");
+const { structure } = await import("@/editor/structure");
 const { diagnosticsFor, setFileDiagnostics } = await import("./diagnostics");
 const { lspDoc } = await import("./lsp");
 const { spellingExtension } = await import("./spelling");
@@ -29,13 +31,13 @@ const items: Diagnostic[] = [
 ];
 const views: EditorView[] = [];
 
-function open(extensions: Extension) {
-  const view = new EditorView({ state: EditorState.create({ doc: "x", extensions }) });
+function open(extensions: Extension, doc = "x", anchor = 0) {
+  const view = new EditorView({ state: EditorState.create({ doc, selection: { anchor }, extensions }) });
   views.push(view);
   return view;
 }
 
-const document = (language: string) => lspDoc.of({ doc: 7, path: PATH, language, uiMode: null, readOnly: false });
+const document = (language: string, doc = 7) => lspDoc.of({ doc, path: PATH, language, uiMode: null, readOnly: false });
 
 // The checks are debounced: with the timers never advanced, only the test publishes.
 beforeEach(() => {
@@ -95,7 +97,6 @@ describe("diagnostics of a file open in several views", () => {
 
 it("hides partial Python names, retains unrelated errors and restores real errors after idle", async () => {
   const { diagnosticsAt, diagnosticsExtension, installDiagnosticsEvents } = await import("./diagnostics");
-  const { structure } = await import("@/editor/structure");
   const stop = installDiagnosticsEvents();
   const parse = vi.spyOn(structure, "syntaxErrors").mockResolvedValue({ errors: [], truncated: false });
   const path = "/p/typing.py";
@@ -127,6 +128,7 @@ it("hides partial Python names, retains unrelated errors and restores real error
     }
     expect(parse).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(500);
+    expect(parse).toHaveBeenCalledTimes(2);
     expect(diagnosticsAt(view, 8)).toHaveLength(1);
     view.dispatch({ ...view.state.replaceSelection("t"), userEvent: "input.type" });
     await vi.advanceTimersByTimeAsync(1);
@@ -161,4 +163,63 @@ it("keeps a Python header error hidden while entering its indented body", () => 
     editor.dispatch({ ...editor.state.replaceSelection(c), userEvent: "input.type" });
     expect(diagnosticsFor(PATH)).toEqual([]);
   }
+});
+
+it("drops an old EOF error when deleting lines and keeps errors before the edit", () => {
+  const view = open([document("python"), syntaxErrorsExtension()], "x\na\nb\n");
+  const eof = { line: 3, col: 0 };
+  setFileDiagnostics(PATH, SYNTAX_ERRORS_PRODUCER, [...items, { ...items[0]!, range: { start: eof, end: eof } }]);
+  view.dispatch({ changes: { from: 2, to: view.state.doc.length, insert: "y" }, selection: { anchor: 3 } });
+  expect(diagnosticsFor(PATH).map((d) => d.range.start.line)).toEqual([0]);
+});
+
+describe("Python syntax checks in a split editor", () => {
+  const checked = (language = "python", doc = 7) => [document(language, doc), syntaxErrorsExtension()];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    setFileDiagnostics(PATH, "ty", []);
+  });
+
+  it("parses once per edit and hides only the line typed in the originating split", async () => {
+    const parse = vi.spyOn(structure, "syntaxErrors").mockResolvedValue({ errors: [], truncated: false });
+    const first = open(checked(), "x\ny", 3);
+    const second = open(checked(), "x\ny");
+    await vi.advanceTimersByTimeAsync(550);
+    expect(parse).toHaveBeenCalledTimes(1);
+    setFileDiagnostics(
+      PATH,
+      "ty",
+      [0, 1].map((line) => ({
+        ...items[0]!,
+        range: { start: { line, col: 0 }, end: { line, col: 1 } },
+        code: "unresolved-reference",
+      })),
+    );
+
+    const edit = first.state.replaceSelection("z");
+    first.dispatch({ ...edit, userEvent: "input.type" });
+    second.dispatch({ changes: edit.changes, annotations: mirroredChange.of(true) });
+    first.destroy();
+    expect(diagnosticsFor(PATH).map((d) => d.range.start.line)).toEqual([0]);
+    await vi.advanceTimersByTimeAsync(550);
+    expect(parse).toHaveBeenCalledTimes(2);
+    expect(diagnosticsFor(PATH)).toHaveLength(2);
+  });
+
+  it.each([
+    ["php", 7],
+    ["python", 8],
+  ] as const)("rebinds both panes from %s to Python document %i", async (previous, doc) => {
+    const parse = vi.spyOn(structure, "syntaxErrors").mockResolvedValue({ errors: [], truncated: false });
+    const language = new Compartment();
+    const first = open(language.of(checked(previous)));
+    const second = open(language.of(checked(previous)));
+    for (const view of [first, second]) view.dispatch({ effects: language.reconfigure(checked("python", doc)) });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(parse).toHaveBeenCalledExactlyOnceWith(doc, expect.anything());
+    setFileDiagnostics(PATH, "ty", items);
+    second.dispatch({ changes: { from: 0, insert: "z" } });
+    expect(diagnosticsFor(PATH)).toEqual([]);
+  });
 });

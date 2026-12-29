@@ -8,7 +8,6 @@ type Sources = ReadonlyMap<string, readonly Diagnostic[]>;
 type EditedLines = { from: number; to: number };
 type Listener = (path: string, pending: readonly Report[], previous?: EditedLines | null) => void;
 interface PythonCheck {
-  views: number;
   editing: EditedLines | null;
   available: boolean;
   pending: Map<string, Report>;
@@ -60,7 +59,7 @@ export function onEditorDiagnostics(
 }
 
 export function openPythonCheck(path: string) {
-  const check = checks.get(path) ?? { views: 0, editing: null, available: true, pending: new Map<string, Report>() };
+  const check: PythonCheck = { editing: null, available: true, pending: new Map() };
   const changed = (previous?: EditedLines | null) => {
     // The last view can close before its idle check. Problems still needs the final report.
     const pending = [...check.pending.values()];
@@ -68,7 +67,7 @@ export function openPythonCheck(path: string) {
     notifyEach(listeners, (l) => l(path, pending, previous), "Python diagnostics");
   };
   checks.set(path, check);
-  if (++check.views === 1) changed();
+  changed();
   return {
     edit(from: number, to = from) {
       check.pending.clear();
@@ -90,7 +89,7 @@ export function openPythonCheck(path: string) {
       changed(previous);
     },
     close() {
-      if (--check.views) return;
+      if (checks.get(path) !== check) return;
       checks.delete(path);
       changed();
     },
@@ -119,6 +118,9 @@ const pyrightRecovery =
 
 function parserReport(source: string, d: Diagnostic, local: Set<string>): boolean {
   if (/\bPython \d+\.\d+/.test(d.message)) return false;
+  // After a trailing dot, ty reports an empty member ending where the parser expects a name.
+  if (source === "ty" && d.code === "missing-attribute" && d.message.endsWith("``"))
+    return local.has(`${d.range.end.line}:${d.range.end.col}`);
   if (source === "pyrefly") {
     // pyrefly anchors default-order errors on the surrounding declaration.
     if (d.code === "parse-error") return true;

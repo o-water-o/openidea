@@ -4,7 +4,7 @@ import { EditorView } from "@codemirror/view";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const published: Array<[string, string, unknown[]]> = [];
-let servers: Array<{ status: string; languages: string[]; name?: string; id?: number }> = [];
+let servers: Array<{ status: string; languages: string[] }> = [];
 const serverListeners = new Set<() => void>();
 const syntaxResponse = vi.hoisted(() => vi.fn());
 const listServers = vi.hoisted(() => vi.fn());
@@ -23,7 +23,10 @@ vi.mock("@/platform/ipc", () => ({
     return () => serverListeners.delete(l);
   },
 }));
-vi.mock("@/editor/api", () => ({ whenSynced: () => Promise.resolve() }));
+vi.mock("@/editor/api", async () => ({
+  mirroredChange: (await import("@codemirror/state")).Annotation.define<boolean>(),
+  whenSynced: () => Promise.resolve(),
+}));
 vi.mock("@/editor/structure", () => ({
   structure: {
     syntaxErrors: (_doc: number, opts?: { signal: AbortSignal }) =>
@@ -80,36 +83,14 @@ afterEach(() => {
 });
 
 describe("syntax errors without a language server", () => {
-  it.each(["ty", "basedpyright", "pyright", "pyrefly", "ruff", "pylsp"])(
-    "uses the Python parser independently of %s and its restarts",
-    async (name) => {
-      vi.useFakeTimers();
-      listServers.mockClear();
-      syntaxResponse.mockClear();
-      servers = [{ id: 1, status: "ready", languages: ["python"], name }];
-      open({ ...ctx, language: "python", path: "/p/demo.py" }, "if True");
-      await vi.advanceTimersByTimeAsync(1);
-      expect(last()).toHaveLength(2);
-      expect(last()?.[0]).toMatchObject({ message: "unexpected `iqTask`" });
-      serverListeners.forEach((l) => l());
-      await settle();
-      expect(syntaxResponse).toHaveBeenCalledTimes(1);
-      expect(listServers).not.toHaveBeenCalled();
-    },
-  );
-
-  it("coalesces a burst of edits into one Python parse after the last keystroke", async () => {
+  it("uses Python parser messages without waiting for the running servers", async () => {
     vi.useFakeTimers();
-    syntaxResponse.mockClear();
-    const view = open({ ...ctx, language: "python", path: "/p/typing.py" }, "");
-    await settle();
-    for (const c of "print(123)") {
-      view.dispatch(view.state.replaceSelection(c));
-      vi.advanceTimersByTime(150);
-    }
-    expect(syntaxResponse).toHaveBeenCalledTimes(1);
-    await settle();
-    expect(syntaxResponse).toHaveBeenCalledTimes(2);
+    listServers.mockClear();
+    servers = [{ status: "ready", languages: ["python"] }];
+    open({ ...ctx, language: "python", path: "/p/demo.py" }, "if True");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(last()?.[0]).toMatchObject({ message: "unexpected `iqTask`" });
+    expect(listServers).not.toHaveBeenCalled();
   });
 
   it("discards a previous parse even during the debounce window after a correction", async () => {

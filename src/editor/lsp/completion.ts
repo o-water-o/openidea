@@ -1094,6 +1094,13 @@ function localCandidates(ctx: CompletionContext, word: { from: number; text: str
     : null;
 }
 
+function sameBinding(binding: Completion, option: Completion): boolean {
+  if (binding.label !== option.label) return false;
+  if (binding.type === option.type) return true;
+  // An imported name has no local kind. A proposed new import is a different binding.
+  return !binding.type && isLsp(option) && option.lsp.kind !== "snippet" && !option.lsp.additionalEdits.length;
+}
+
 function mergeCandidates(semantic: LspCompletion[], local: CompletionResult | null, from: number): Completion[] {
   if (!local || local.from !== from) return semantic;
   const remaining = new Map(local.options.map((o) => [o.label, o]));
@@ -1101,8 +1108,8 @@ function mergeCandidates(semantic: LspCompletion[], local: CompletionResult | nu
     const binding = remaining.get(option.label);
     if (!binding) continue;
     // ty can omit the kind for an unannotated parameter or unresolved import.
-    if (!option.lsp.kind && option.lsp.insertText === option.label) option.type = binding.type;
-    if (option.type === binding.type) remaining.delete(option.label);
+    if (binding.type && !option.lsp.kind && option.lsp.insertText === option.label) option.type = binding.type;
+    if (sameBinding(binding, option)) remaining.delete(option.label);
   }
   return [...semantic, ...remaining.values()];
 }
@@ -1383,7 +1390,7 @@ function keepingOption(
   // A live template belongs to another source, whose list stays.
   if (!lsp) {
     if (!rest.local?.options.includes(kept)) return result;
-    const matches = result.options.filter((o) => o.label === kept.label && o.type === kept.type);
+    const matches = result.options.filter((o) => sameBinding(kept, o));
     if (matches.length === 1) {
       refresh.select = matches[0];
       return result;

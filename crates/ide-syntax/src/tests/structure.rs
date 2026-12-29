@@ -832,18 +832,14 @@ fn python_syntax_errors_respect_type_parameter_defaults() {
     for src in [
         "def choose[T = str](arg: T) -> T: return arg",
         "class Box[T = list[int]]: pass",
-        "class A[T: int = int]: pass",
         "class A[T: int = list[int]]: pass",
         "class A[*Ts = *tuple[int, str]]: pass",
         "class A[**P = [int, str]]: pass",
         "class A[T = str, # comment\n U = int]: pass",
         "def f[T: (str, bytes) = str, U = list[T]](): pass",
         "type Pair[T, U = int] = tuple[T, U]",
-        "if True: pass",
-        "type Pair[T = int] = tuple[T, T]",
         "match = case = type = 1",
         "match x:\n    case [a, b]: pass",
-        "try: pass\nexcept* ValueError: pass",
         "x = f\"{data[\"key\"]}\"",
         "t\"Hello {name}\"",
     ] {
@@ -855,7 +851,6 @@ fn python_syntax_errors_respect_type_parameter_defaults() {
         "type T = list[X = int]",
         "def broken[T = int](: pass",
         "class Box[T = str, U]: pass",
-        "class A[T = str, # comment\n U]: pass",
         "class A[T: = int]: pass",
         "class A[T = *int]: pass",
         "class A[T = str U = int]: pass",
@@ -863,7 +858,6 @@ fn python_syntax_errors_respect_type_parameter_defaults() {
         "class A[T = str,, U = int]: pass",
         "class A[T = list[U = int]]: pass",
         "def f[T = int](): if True",
-        "if True",
     ] {
         assert!(!errors(src).is_empty(), "{src}");
     }

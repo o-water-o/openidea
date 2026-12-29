@@ -5,7 +5,7 @@
 //! and shown together.
 
 use crate::server::{Running, Server};
-use crate::{LspManager, virtual_doc};
+use crate::{DocText, Encoding, LspManager, virtual_doc};
 use ide_core::{CancellationToken, DocId, IdeEvent};
 use ide_jsonrpc::RpcError;
 use lsp_types as lsp;
@@ -34,6 +34,22 @@ struct PullTarget {
 fn provides_pull(run: &Running) -> bool {
     let caps = run.caps.read();
     caps.restriction.diagnostics() && caps.has("diagnosticProvider")
+}
+
+/// Supplement the selected report only. Other servers need no document lookup or snapshot.
+pub(super) async fn supplement(
+    server: &Server,
+    enc: Encoding,
+    text: impl FnOnce() -> Option<Arc<DocText>>,
+    items: &mut Vec<lsp::Diagnostic>,
+    cancel: &CancellationToken,
+    timeout: Duration,
+) {
+    if server.name == "ty"
+        && let Some(text) = text()
+    {
+        crate::ty::check_defaults(server, enc, &text, items, cancel, timeout).await;
+    }
 }
 
 fn inter_file(run: &Running) -> bool {
@@ -255,10 +271,8 @@ impl LspManager {
                         report.get("items").cloned().unwrap_or(json!([])),
                     );
                     self.drop_blade_markup_checks(&t.server.name, &t.path, &mut items);
-                    if t.server.name == "ty" {
-                        let Some(text) = self.docs.lock().get(&t.doc).map(|d| d.text.clone()) else { return };
-                        crate::ty::check_defaults(&t.server, enc, &text, &mut items, &cancel, timeout).await;
-                    }
+                    let text = || self.docs.lock().get(&t.doc).map(|d| d.text.clone());
+                    supplement(&t.server, enc, text, &mut items, &cancel, timeout).await;
                     Some(items)
                 }
             };

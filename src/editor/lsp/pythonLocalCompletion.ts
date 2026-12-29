@@ -11,7 +11,7 @@ function declarations(node: SyntaxNode, doc: Text): Completion[] {
   const cached = bindings.get(node);
   if (cached) return cached;
   const found: Completion[] = [];
-  const add = (name: SyntaxNode | null, type = "variable") => {
+  const add = (name: SyntaxNode | null, type?: string) => {
     if (name?.name === "VariableName") found.push({ label: doc.sliceString(name.from, name.to), type });
   };
   switch (node.name) {
@@ -23,6 +23,7 @@ function declarations(node: SyntaxNode, doc: Text): Completion[] {
       if (node.lastChild) return declarations(node.lastChild, doc);
       break;
     case "ImportStatement": {
+      // The local tree knows the binding's name. Its kind comes from the server.
       let part: SyntaxNode | null = node.getChild("import");
       let name: SyntaxNode | null = null;
       for (part = part?.nextSibling ?? null; part; part = part.nextSibling) {
@@ -39,7 +40,7 @@ function declarations(node: SyntaxNode, doc: Text): Completion[] {
     case "AssignStatement":
       for (let part = node.firstChild; part; part = part.nextSibling) {
         if (part.name === "in" || (node.name === "AssignStatement" && part.name === "AssignOp")) break;
-        if (part.prevSibling?.name !== "AssignOp") add(part);
+        if (part.prevSibling?.name !== "AssignOp") add(part, "variable");
       }
       break;
     default:

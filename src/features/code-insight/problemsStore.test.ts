@@ -30,20 +30,18 @@ const d = (line: number, severity: Diagnostic["severity"] = "error", source: str
 });
 
 describe("mergeDiagnostics", () => {
-  it("applies a pending Python correction when the last view closes before idle", () => {
+  it("applies a pending Python correction when the document closes before idle", () => {
     clearProblems();
     const stop = installProblemsEvents();
     const path = "/p/close.py";
-    const first = openPythonCheck(path);
-    const second = openPythonCheck(path);
+    const check = openPythonCheck(path);
     const publish = (items: Diagnostic[]) => emitLocalIdeEvent({ type: "diagnostics", path, source: "ty", items });
     try {
       publish([d(0)]);
-      first.edit(1);
+      check.edit(1);
       publish([]);
-      first.close();
       expect(useProblems.getState().counts.error).toBe(1);
-      second.close();
+      check.close();
       expect(useProblems.getState().counts.error).toBe(0);
       expect(useProblems.getState().raw.has(path)).toBe(false);
     } finally {

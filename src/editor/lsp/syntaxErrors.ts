@@ -1,15 +1,15 @@
 /** Python owns syntax locally. Other languages use the built-in parser when no server checks them. */
 import type { Extension, Text } from "@codemirror/state";
-import { EditorView, ViewPlugin } from "@codemirror/view";
-import type { Diagnostic, ServerInfo, ServerStatus, SyntaxError } from "@/bindings";
-import { whenSynced } from "@/editor/api";
+import { type EditorView, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import type { Diagnostic, ServerStatus, SyntaxError } from "@/bindings";
+import { type EditorDocContext, mirroredChange, whenSynced } from "@/editor/api";
 import { structure } from "@/editor/structure";
 import { tx } from "@/platform/i18n";
 import { SYNTAX_ERRORS_PRODUCER } from "@/platform/inspections";
 import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { openPythonCheck } from "@/platform/pythonDiagnostics";
 import { useProject } from "@/platform/project";
-import { holdFileDiagnostics, setFileDiagnostics } from "./diagnostics";
+import { setFileDiagnostics } from "./diagnostics";
 import { docOf } from "./lsp";
 import { rangeToOffsets } from "./positions";
 
@@ -33,20 +33,20 @@ const SKIPPED = new Set([
 ]);
 const RUNNING: ReadonlySet<ServerStatus> = new Set<ServerStatus>(["starting", "ready", "busy"]);
 
-let checked: Promise<ServerInfo[]> | null = null;
-const listeners = new Set<() => void>();
+let checked: Promise<ReadonlySet<string>> | null = null;
+const checks = new Map<string, ReturnType<typeof createCheck>>();
 let offEvents: (() => void) | null = null;
 
-/** Running servers (cached until a server changes). */
-function runningServers(): Promise<ServerInfo[]> {
+/** Languages a running language server checks (cached until a server changes). */
+function checkedLanguages(): Promise<ReadonlySet<string>> {
   checked ??= call(commands.lspServers()).then(
-    (servers) => servers.filter((s) => RUNNING.has(s.status)),
-    () => [],
+    (servers) => new Set(servers.filter((s) => RUNNING.has(s.status)).flatMap((s) => s.languages)),
+    () => new Set<string>(),
   );
   if (!offEvents) {
     const changed = () => {
       checked = null;
-      for (const l of listeners) l();
+      for (const check of checks.values()) check.serversChanged?.();
     };
     const off = [
       onIdeEvent("languageServer", changed),
@@ -113,79 +113,101 @@ async function withoutFreeMarkerErrors(doc: Text, errors: SyntaxError[]): Promis
   });
 }
 
-/** Checks the file after edits (debounced) and when a language server starts or stops. */
+function createCheck(doc: EditorDocContext) {
+  const views = new Set<EditorView>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const python = doc.language === "python" ? openPythonCheck(doc.path) : null;
+  let request: AbortController | undefined;
+  const run = async () => {
+    const view = views.values().next().value;
+    if (!view) return;
+    const { signal } = (request = new AbortController());
+    try {
+      if (!python && (await checkedLanguages()).has(doc.language)) {
+        if (!signal.aborted) setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, []);
+        return;
+      }
+      if (signal.aborted) return;
+      await whenSynced(view);
+      if (signal.aborted) return;
+      const text = view.state.doc;
+      const { errors } = await structure.syntaxErrors(doc.doc, { signal });
+      const visible = doc.language === "html" ? await withoutFreeMarkerErrors(text, errors) : errors;
+      if (signal.aborted) return;
+      setFileDiagnostics(
+        doc.path,
+        SYNTAX_ERRORS_PRODUCER,
+        visible.map((e) => syntaxErrorDiagnostic(e, !!python)),
+      );
+      python?.finish();
+    } catch (e) {
+      if (signal.aborted) return;
+      if (python) {
+        setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, []);
+        python.finish(false);
+      }
+      console.debug("[syntax errors]", e);
+    }
+  };
+  const schedule = () => {
+    request?.abort();
+    clearTimeout(timer);
+    timer = setTimeout(() => void run(), INSPECT_DELAY);
+  };
+  if (python) timer = setTimeout(() => void run(), 0);
+  else schedule();
+  return {
+    views,
+    serversChanged: python ? null : schedule,
+    update(u: ViewUpdate) {
+      if (!u.docChanged) return;
+      // A split mirrors the text with its own caret. Only the original edit identifies the typing line.
+      if (python && !u.transactions.some((tr) => tr.annotation(mirroredChange))) {
+        const { doc, selection } = u.state;
+        const head = selection.main.head;
+        let first = doc.lineAt(head).number;
+        let last = first;
+        u.changes.iterChangedRanges((oldFrom, oldTo, from, to) => {
+          if (head < from || head > to) return;
+          first = doc.lineAt(from).number;
+          // Include errors anchored at the old EOF, even on an empty last line.
+          if (oldTo > oldFrom) last = Math.max(last, u.startState.doc.lineAt(oldTo).number);
+        });
+        python.edit(first - 1, last - 1);
+      }
+      schedule();
+    },
+    close() {
+      clearTimeout(timer);
+      request?.abort();
+      python?.close();
+      setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, []);
+    },
+  };
+}
+
+/** Split views share the document, its sync queue and one debounced syntax check. */
 export function syntaxErrorsExtension(): Extension {
   return ViewPlugin.define((view: EditorView) => {
     const doc = docOf(view);
     if (!doc || doc.virtual || SKIPPED.has(doc.language) || !isTauri()) return {};
-    const release = holdFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER);
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const python = doc.language === "python" ? openPythonCheck(doc.path) : null;
-    let request: AbortController | undefined;
-    const run = async () => {
-      const { signal } = (request = new AbortController());
-      try {
-        if (!python && (await runningServers()).some((s) => s.languages.includes(doc.language))) {
-          if (!signal.aborted) setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, []);
-          return;
-        }
-        if (signal.aborted) return;
-        await whenSynced(view);
-        if (signal.aborted) return;
-        const text = view.state.doc;
-        const { errors } = await structure.syntaxErrors(doc.doc, { signal });
-        const visible = doc.language === "html" ? await withoutFreeMarkerErrors(text, errors) : errors;
-        if (signal.aborted) return;
-        setFileDiagnostics(
-          doc.path,
-          SYNTAX_ERRORS_PRODUCER,
-          visible.map((e) => syntaxErrorDiagnostic(e, !!python)),
-        );
-        python?.finish();
-      } catch (e) {
-        if (signal.aborted) return;
-        if (python) {
-          setFileDiagnostics(doc.path, SYNTAX_ERRORS_PRODUCER, []);
-          python.finish(false);
-        }
-        console.debug("[syntax errors]", e);
-      }
-    };
-    const schedule = () => {
-      request?.abort();
-      clearTimeout(timer);
-      timer = setTimeout(() => void run(), INSPECT_DELAY);
-    };
-    if (python) timer = setTimeout(() => void run(), 0);
-    else {
-      listeners.add(schedule);
-      schedule();
-    }
+    // Save As, reconnect and language changes rebuild the panes one at a time.
+    const key = `${doc.doc}:${doc.language}:${doc.path}`;
+    const check = checks.get(key) ?? createCheck(doc);
+    checks.set(key, check);
+    check.views.add(view);
     return {
-      update: (u) => {
-        if (!u.docChanged) return;
-        if (python) {
-          const { doc, selection } = u.state;
-          const head = selection.main.head;
-          let start = head;
-          u.changes.iterChangedRanges((_a, _b, from, to) => {
-            if (from <= head && head <= to) start = from;
-          });
-          python.edit(doc.lineAt(start).number - 1, doc.lineAt(head).number - 1);
-        }
-        schedule();
-      },
-      destroy: () => {
-        clearTimeout(timer);
-        request?.abort();
-        listeners.delete(schedule);
-        if (!listeners.size) {
+      update: check.update,
+      destroy() {
+        check.views.delete(view);
+        if (check.views.size) return;
+        checks.delete(key);
+        check.close();
+        if (!checks.size) {
           offEvents?.();
           offEvents = null;
           checked = null;
         }
-        python?.close();
-        release();
       },
     };
   });
